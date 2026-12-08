@@ -1366,15 +1366,31 @@ async function authHeaders(){const u=await fbAuthUser();
 async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("尚未設定雲端同步");
   const u=await fbAuthUser();if(!u)throw new Error("請先用 Google 帳號登入才能同步");
   return window.firebase.firestore();}
-async function cloudPush(){const s=loadSync();const db=await fbDb();
+// 上傳前先確認雲端沒被別台改過（雲端時間 = 本機上次同步時間），否則丟出 conflict，不覆蓋
+async function cloudPush(opts){opts=opts||{};const s=loadSync();const db=await fbDb();
+  const ref=db.collection("farms").doc(s.code);
   const data=Object.assign(snapshot(),{updatedAt:Date.now()});
-  await db.collection("farms").doc(s.code).set(data);
+  await db.runTransaction(async tx=>{
+    const cur=await tx.get(ref);
+    const cloudAt=cur.exists?(cur.data().updatedAt||0):0;
+    if(!opts.force&&cloudAt&&cloudAt!==(s.lastSync||0)){
+      const e=new Error("雲端有其他裝置在 "+new Date(cloudAt).toLocaleString()+" 更新的資料");e.code="conflict";e.cloudAt=cloudAt;throw e;}
+    tx.set(ref,data);
+  });
   const s2=loadSync();s2.lastSync=data.updatedAt;saveSync(s2);return data.updatedAt;}
 async function cloudPull(){const s=loadSync();const db=await fbDb();
   const doc=await db.collection("farms").doc(s.code).get();
   if(!doc.exists){const e=new Error("雲端尚無此同步碼資料（請先在另一台按上傳）");e.code="no-doc";throw e;}
-  const d=doc.data();applySnapshot(d);
+  const d=doc.data();backupBeforeOverwrite(d);applySnapshot(d);
   const s2=loadSync();s2.lastSync=d.updatedAt||Date.now();saveSync(s2);return d.updatedAt;}
+// 雲端資料要蓋掉本機前，若兩者不同就把本機現況另存一份，可在工具頁還原
+function backupBeforeOverwrite(incoming){try{
+  const cur=snapshot();if(!cur.plots.length&&!cur.contracts.length)return;
+  const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets});
+  if(JSON.stringify(cur)===JSON.stringify(inc))return;
+  localStorage.setItem("farm-sync-backup",JSON.stringify({at:Date.now(),data:cur}));
+}catch(_){}}
+function curView(){const el=document.querySelector('[id^="view-"]:not(.hidden)');return el?el.id.slice(5):"dash";}
 // 自動同步：定時比對本機快照有變才推送
 let _lastPushSnap="";
 // 本次開啟後要先成功從雲端拉過一次（或確認雲端還沒資料），才允許自動上傳。
@@ -1385,7 +1401,13 @@ async function startupPull(){const s=loadSync();if(!s.auto||!s.config||!s.code||
   catch(e){if(e&&e.code==="no-doc")_syncReady=true;}}
 function autoSyncTick(){const s=loadSync();if(!s.auto||!s.config||!s.code||!_syncReady)return;
   const snap=JSON.stringify(snapshot());if(snap===_lastPushSnap)return;
-  cloudPush().then(()=>{_lastPushSnap=snap;}).catch(()=>{});}
+  cloudPush().then(()=>{_lastPushSnap=snap;}).catch(e=>{
+    if(!e||e.code!=="conflict")return;
+    // 別台裝置剛上傳過：改為載入雲端最新版，這台未上傳的修改已自動另存
+    cloudPull().then(()=>{_lastPushSnap=JSON.stringify(snapshot());go(curView());
+      alert("另一台裝置剛更新了雲端資料，已載入最新版本。\n\n這台剛才尚未上傳的修改已另存，可到「工具 → 雲端同步」按「還原下載前的資料」取回。");
+    }).catch(()=>{});
+  });}
 function applyIdxOverride(){const ov=loadIdxOv();Object.entries(ov).forEach(([crop,idx])=>{if(CROPS[crop]&&Array.isArray(idx)&&idx.length===12)CROPS[crop].idx=idx.slice();});}
 let CUR=null; // current plot id in detail
 
@@ -6263,6 +6285,7 @@ function renderTools(){
     '<label class="task" style="border:none;padding:8px 3px"><input type="checkbox" id="sy-auto">自動同步（每 15 秒推送變更、開啟時拉取）</label>'+
     '<button class="btn" id="sy-save">儲存設定</button>'+
     '<div class="row2" style="margin-top:8px"><button class="btn sec" id="sy-push">⬆ 上傳到雲端</button><button class="btn sec" id="sy-pull">⬇ 從雲端下載</button></div>'+
+    '<button class="btn sec" id="sy-restore" style="display:none;margin-top:8px;width:100%"></button>'+
     '<div id="sy-res"></div>'+
     '<div class="foot" style="text-align:left">取得設定：Firebase 主控台 → 專案設定 → 你的應用程式 → SDK 設定與設定 → Config。需啟用 Firestore Database。首次請設定安全規則（見 docs/雲端同步設定.md）。</div>'+
     '</div>';
@@ -6826,9 +6849,23 @@ function renderTools(){
   };
   v.querySelector("#sy-push").onclick=async()=>{
     const res=v.querySelector("#sy-res");res.innerHTML='<div class="info">上傳中…</div>';
-    try{const ts=await cloudPush();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;res.innerHTML='<div class="info">✓ 已上傳到雲端（'+new Date(ts).toLocaleString()+'）</div>';}
+    try{let ts;
+      try{ts=await cloudPush();}
+      catch(e){if(e.code!=="conflict")throw e;
+        if(!confirm(e.message+"。\n\n上傳會覆蓋那份資料。建議先按「從雲端下載」。\n\n確定仍要用這台的資料覆蓋雲端？")){res.innerHTML='<div class="info">已取消上傳。</div>';return;}
+        ts=await cloudPush({force:true});}
+      _lastPushSnap=JSON.stringify(snapshot());_syncReady=true;res.innerHTML='<div class="info">✓ 已上傳到雲端（'+new Date(ts).toLocaleString()+'）</div>';}
     catch(e){res.innerHTML='<div class="info" style="color:var(--warn)">上傳失敗：'+e.message+'</div>';}
   };
+  (function(){const btn=v.querySelector("#sy-restore");let bk=null;
+    try{bk=JSON.parse(localStorage.getItem("farm-sync-backup")||"null");}catch(_){}
+    if(!bk||!bk.data)return;
+    btn.style.display="block";btn.textContent="↩ 還原下載前的資料（"+new Date(bk.at).toLocaleString()+" 另存）";
+    btn.onclick=()=>{
+      if(!confirm("將本機資料換回 "+new Date(bk.at).toLocaleString()+" 另存的版本。\n\n若有開自動同步，這份資料會再上傳並覆蓋雲端。確定還原？"))return;
+      applySnapshot(bk.data);try{localStorage.removeItem("farm-sync-backup");}catch(_){}
+      v.querySelector("#sy-res").innerHTML='<div class="info">✓ 已還原。回總覽查看。</div>';btn.style.display="none";
+    };})();
   v.querySelector("#sy-pull").onclick=async()=>{
     const res=v.querySelector("#sy-res");
     if(!confirm("將以雲端資料覆蓋本機現有資料，確定下載？"))return;
