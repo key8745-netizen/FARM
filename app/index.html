@@ -5781,7 +5781,7 @@ function aiModal(){
       const _dc=(_dailyData?.risks||[]).slice(0,4).map(x=>x.name+'('+x.score+'分)').join('、');
       const rp=await fetch("/.netlify/functions/diagnose",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},await authHeaders()),
         body:JSON.stringify({crop:r.crop,stage:st,ageDays:Math.max(age,0),plot:r.plot,data:data,observation:obs,recentTrend:ecs,images:imgs,diseaseContext:_dc||null})});
-      const d=await rp.json();
+      let d;try{d=await rp.json();}catch(_){d={ok:false,error:(rp.status===502||rp.status===504)?"AI 診斷逾時（超過伺服器時間上限）。請減少照片張數再試，或在 Netlify 把 DIAGNOSE_MODEL 改成較快的模型。":"伺服器回應異常（"+rp.status+"）"};}
       if(!d.ok){res.innerHTML='<div class="info" style="color:var(--warn);margin-top:10px">'+(d.error||"診斷失敗")+'<br><br>此功能需部署到 Netlify，並在環境變數設定 ANTHROPIC_API_KEY、FIREBASE_PROJECT_ID、ALLOWED_EMAILS。</div>';return;}
       const g=d.diagnosis;
       if(!g){res.innerHTML='<div class="res" style="margin-top:10px"><h4>AI 回覆</h4><div style="white-space:pre-wrap;font-size:.88rem">'+(d.raw||"").replace(/</g,"&lt;")+'</div></div>';return;}

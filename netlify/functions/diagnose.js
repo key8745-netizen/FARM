@@ -25,7 +25,26 @@
 const { requireOwner } = require('../lib/firebase-auth');
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
-const MODEL = 'claude-opus-4-8';
+// 可在 Netlify 環境變數 DIAGNOSE_MODEL 切換模型（不設定 = Opus 4.8）：
+//   claude-opus-4-8   最細緻、最慢、最貴（預設）
+//   claude-sonnet-5-5 品質與速度平衡
+//   claude-haiku-5-5  最快最便宜，細微病徵可能判讀不足
+const MODEL = (process.env.DIAGNOSE_MODEL || 'claude-opus-4-8').trim();
+
+// 依模型調整請求：這是「看圖→輸出 JSON」的單次任務，中小模型關閉延伸思考以縮短等待
+function modelOptions(model) {
+  switch (model) {
+    case 'claude-haiku-5-5':
+      return { body: { thinking: { type: 'disabled' } }, beta: null };
+    case 'claude-sonnet-5-5':
+      // between_tools = 不使用延伸思考；fallbacks = 遇安全誤判拒答時自動改用備援模型
+      return { body: { thinking: { type: 'between_tools' }, fallbacks: 'default' }, beta: 'server-side-fallback-2026-07-01' };
+    case 'claude-opus-5-5':
+      return { body: { output_config: { effort: 'low' }, fallbacks: 'default' }, beta: 'server-side-fallback-2026-07-01' };
+    default:
+      return { body: {}, beta: null };
+  }
+}
 const MAX_IMAGES = 5;
 const TIMEOUT_MS = 60000;
 
@@ -131,27 +150,33 @@ exports.handler = async (event) => {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const opt = modelOptions(MODEL);
+  const headers = {
+    'x-api-key': apiKey,
+    'anthropic-version': '2023-06-01',
+    'content-type': 'application/json',
+  };
+  if (opt.beta) headers['anthropic-beta'] = opt.beta;
+  const t0 = Date.now();
   try {
     const res = await fetch(API_URL, {
       method: 'POST',
       signal: controller.signal,
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
+      headers,
+      body: JSON.stringify(Object.assign({
         model: MODEL,
         max_tokens: 2000,
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: content }],
-      }),
+      }, opt.body)),
     });
     if (!res.ok) {
       const errText = await res.text();
       return { statusCode: 502, body: JSON.stringify({ ok: false, error: 'AI 服務錯誤 ' + res.status + '：' + errText.slice(0, 200) }) };
     }
     const json = await res.json();
+    // 記錄耗時與用量（Netlify → Functions → diagnose 的 log 可看到），用來判斷是否接近時間上限
+    console.log(JSON.stringify({ model: MODEL, servedBy: json.model, ms: Date.now() - t0, images: images.length, stop: json.stop_reason, usage: json.usage }));
     // 安全採收期／拒絕處理
     if (json.stop_reason === 'refusal') {
       return { statusCode: 200, body: JSON.stringify({ ok: false, error: 'AI 婉拒了此請求，請調整內容後再試。' }) };
