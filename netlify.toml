@@ -20,3 +20,9 @@
   to = "/index.html"
   status = 200
   force = false
+
+# Service Worker 本身不可被快取，否則瀏覽器拿不到新版 SW
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"

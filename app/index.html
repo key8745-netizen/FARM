@@ -1297,27 +1297,48 @@ const parseD=s=>{const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d);
 const fmtD=dt=>dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0");
 const md=dt=>String(dt.getMonth()+1).padStart(2,"0")+"/"+String(dt.getDate()).padStart(2,"0");
 const addD=(dt,n)=>new Date(dt.getTime()+n*DAY);
+// 寫入本機儲存；空間滿（約 5MB）時明確警告，不再默默失敗
+let _lsWarnAt=0;
+function lsSet(k,v){
+  try{localStorage.setItem(k,v);return true;}
+  catch(e){
+    if(Date.now()-_lsWarnAt>60000){_lsWarnAt=Date.now();
+      alert("⚠️ 手機儲存空間已滿，剛才的資料沒有存進去！\n\n請先到「工具 → 資料備份」下載備份，再刪除不需要的舊田區或紀錄。");}
+    return false;
+  }
+}
 const load=()=>{try{return JSON.parse(localStorage.getItem("farm-plots-v2")||"[]");}catch(e){return[];}};
-const save=p=>localStorage.setItem("farm-plots-v2",JSON.stringify(p));
+const save=p=>lsSet("farm-plots-v2",JSON.stringify(p));
 const loadC=()=>{try{return JSON.parse(localStorage.getItem("farm-contracts-v1")||"[]");}catch(e){return[];}};
-const saveC=c=>localStorage.setItem("farm-contracts-v1",JSON.stringify(c));
+const saveC=c=>lsSet("farm-contracts-v1",JSON.stringify(c));
 const loadFav=()=>{try{return JSON.parse(localStorage.getItem("farm-fav-markets")||"[]");}catch(e){return[];}};
-const saveFav=a=>localStorage.setItem("farm-fav-markets",JSON.stringify(a));
+const saveFav=a=>lsSet("farm-fav-markets",JSON.stringify(a));
 const loadIdxOv=()=>{try{return JSON.parse(localStorage.getItem("farm-idx-override")||"{}");}catch(e){return{};}};
-const saveIdxOv=o=>localStorage.setItem("farm-idx-override",JSON.stringify(o));
+const saveIdxOv=o=>lsSet("farm-idx-override",JSON.stringify(o));
 // App 作物 → AMIS 查詢名（AMIS 用大分類名）
 const AMIS_NAME={"牛番茄":"番茄","彩椒":"甜椒","玉女番茄":"小番茄","高山草莓":"草莓","高麗菜":"甘藍","敏豆":"四季豆","小黃瓜":"黃瓜","茄子":"茄","甜玉米":"玉米","栗子南瓜":"南瓜","百香果":"百香果","茭白筍":"茭白筍"};
 /* ---------- 雲端同步（Firebase / Firestore，選用） ---------- */
 const loadSync=()=>{try{return JSON.parse(localStorage.getItem("farm-sync")||"{}");}catch(e){return{};}};
-const saveSync=s=>localStorage.setItem("farm-sync",JSON.stringify(s));
+const saveSync=s=>lsSet("farm-sync",JSON.stringify(s));
 const loadMkt=()=>{try{return JSON.parse(localStorage.getItem('farm-mktprice')||'[]');}catch(e){return[];}};
-const saveMkt=a=>localStorage.setItem('farm-mktprice',JSON.stringify(a));
+const saveMkt=a=>lsSet('farm-mktprice',JSON.stringify(a));
 const loadWeather=()=>{try{return JSON.parse(localStorage.getItem('farm-weather')||'[]');}catch(e){return[];}};
-const saveWeather=a=>localStorage.setItem('farm-weather',JSON.stringify(a));
+const saveWeather=a=>lsSet('farm-weather',JSON.stringify(a));
 const CROP_GDD_BASE={'牛番茄':10,'玉女番茄':10,'彩椒':10,'高山草莓':7,'高麗菜':5,'敏豆':10,'小黃瓜':10,'茄子':12,'甜玉米':10,'栗子南瓜':10,'百香果':15,'茭白筍':15};
 // 收集/寫回本機全部資料
 const snapshot=()=>({plots:load(),contracts:loadC(),idxOverride:loadIdxOv(),favMarkets:loadFav()});
+// 外部來源資料（雲端下載、備份還原）的文字一律中和 HTML 特殊字元，
+// 防止有人在同步文件裡寫入 <script> 等內容後在本機執行（XSS）。
+// 換成外觀相近的全形字（例：EC<2.5 → EC＜2.5），資料仍可閱讀。
+const _SAFE_MAP={'<':'＜','>':'＞','"':'＂',"'":'＇'};
+function sanitizeDeep(x){
+  if(typeof x==='string')return x.replace(/[<>"']/g,c=>_SAFE_MAP[c]);
+  if(Array.isArray(x))return x.map(sanitizeDeep);
+  if(x&&typeof x==='object'){const o={};Object.keys(x).forEach(k=>{o[sanitizeDeep(k)]=sanitizeDeep(x[k]);});return o;}
+  return x;
+}
 function applySnapshot(d){
+  d=sanitizeDeep(d||{});
   if(Array.isArray(d.plots))save(d.plots);
   if(Array.isArray(d.contracts))saveC(d.contracts);
   if(d.idxOverride&&typeof d.idxOverride==="object")saveIdxOv(d.idxOverride);
@@ -1333,8 +1354,17 @@ function loadFirebase(){return new Promise((res,rej)=>{
   const ld=src=>new Promise((r,j)=>{const s=document.createElement('script');s.src=src;s.onload=r;s.onerror=j;document.head.appendChild(s);});
   ld(base+'firebase-app-compat.js').then(()=>ld(base+'firebase-firestore-compat.js')).then(()=>ld(base+'firebase-auth-compat.js')).then(res).catch(e=>rej(new Error('載入 Firebase SDK 失敗')));
 });}
-async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("尚未設定雲端同步");
+// 等 Firebase Auth 還原登入狀態，回傳目前使用者（未登入 → null）
+async function fbAuthUser(){const s=loadSync();if(!s.config)return null;
   await loadFirebase();if(!window.firebase.apps.length)window.firebase.initializeApp(s.config);
+  const auth=window.firebase.auth();if(auth.currentUser)return auth.currentUser;
+  return new Promise(res=>{const un=auth.onAuthStateChanged(u=>{un();res(u);});});}
+// 呼叫需要權限的 Netlify function 時附上 Google 登入憑證
+async function authHeaders(){const u=await fbAuthUser();
+  if(!u)throw new Error("請先用 Google 帳號登入（工具 → 帳號安全）");
+  return {Authorization:"Bearer "+await u.getIdToken()};}
+async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("尚未設定雲端同步");
+  const u=await fbAuthUser();if(!u)throw new Error("請先用 Google 帳號登入才能同步");
   return window.firebase.firestore();}
 async function cloudPush(){const s=loadSync();const db=await fbDb();
   const data=Object.assign(snapshot(),{updatedAt:Date.now()});
@@ -1342,12 +1372,18 @@ async function cloudPush(){const s=loadSync();const db=await fbDb();
   const s2=loadSync();s2.lastSync=data.updatedAt;saveSync(s2);return data.updatedAt;}
 async function cloudPull(){const s=loadSync();const db=await fbDb();
   const doc=await db.collection("farms").doc(s.code).get();
-  if(!doc.exists)throw new Error("雲端尚無此同步碼資料（請先在另一台按上傳）");
+  if(!doc.exists){const e=new Error("雲端尚無此同步碼資料（請先在另一台按上傳）");e.code="no-doc";throw e;}
   const d=doc.data();applySnapshot(d);
   const s2=loadSync();s2.lastSync=d.updatedAt||Date.now();saveSync(s2);return d.updatedAt;}
 // 自動同步：定時比對本機快照有變才推送
 let _lastPushSnap="";
-function autoSyncTick(){const s=loadSync();if(!s.auto||!s.config||!s.code)return;
+// 本次開啟後要先成功從雲端拉過一次（或確認雲端還沒資料），才允許自動上傳。
+// 否則拉取失敗時，這台的舊資料會在 15 秒後蓋掉雲端較新的資料。
+let _syncReady=false;
+async function startupPull(){const s=loadSync();if(!s.auto||!s.config||!s.code||_syncReady)return;
+  try{await cloudPull();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;go("dash");}
+  catch(e){if(e&&e.code==="no-doc")_syncReady=true;}}
+function autoSyncTick(){const s=loadSync();if(!s.auto||!s.config||!s.code||!_syncReady)return;
   const snap=JSON.stringify(snapshot());if(snap===_lastPushSnap)return;
   cloudPush().then(()=>{_lastPushSnap=snap;}).catch(()=>{});}
 function applyIdxOverride(){const ov=loadIdxOv();Object.entries(ov).forEach(([crop,idx])=>{if(CROPS[crop]&&Array.isArray(idx)&&idx.length===12)CROPS[crop].idx=idx.slice();});}
@@ -5743,10 +5779,10 @@ function aiModal(){
     try{
       // 從快取的 daily.js 回應組出病害風險摘要，讓 AI 可以交叉對照
       const _dc=(_dailyData?.risks||[]).slice(0,4).map(x=>x.name+'('+x.score+'分)').join('、');
-      const rp=await fetch("/.netlify/functions/diagnose",{method:"POST",headers:{"Content-Type":"application/json"},
+      const rp=await fetch("/.netlify/functions/diagnose",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},await authHeaders()),
         body:JSON.stringify({crop:r.crop,stage:st,ageDays:Math.max(age,0),plot:r.plot,data:data,observation:obs,recentTrend:ecs,images:imgs,diseaseContext:_dc||null})});
       const d=await rp.json();
-      if(!d.ok){res.innerHTML='<div class="info" style="color:var(--warn);margin-top:10px">'+(d.error||"診斷失敗")+'<br><br>此功能需部署到 Netlify 並設定 ANTHROPIC_API_KEY 才能使用。</div>';return;}
+      if(!d.ok){res.innerHTML='<div class="info" style="color:var(--warn);margin-top:10px">'+(d.error||"診斷失敗")+'<br><br>此功能需部署到 Netlify，並在環境變數設定 ANTHROPIC_API_KEY、FIREBASE_PROJECT_ID、ALLOWED_EMAILS。</div>';return;}
       const g=d.diagnosis;
       if(!g){res.innerHTML='<div class="res" style="margin-top:10px"><h4>AI 回覆</h4><div style="white-space:pre-wrap;font-size:.88rem">'+(d.raw||"").replace(/</g,"&lt;")+'</div></div>';return;}
       const acts=[];if(g.處置){["灌溉","施肥","用藥","其他"].forEach(k=>{if(g.處置[k]&&!/維持|暫不|無/.test(g.處置[k]))acts.push(k+"："+g.處置[k]);});}
@@ -6763,7 +6799,7 @@ function renderTools(){
     const reader=new FileReader();
     reader.onload=e=>{
       try{
-        const data=JSON.parse(e.target.result);
+        const data=sanitizeDeep(JSON.parse(e.target.result));
         const plots=data.plots||data; // 支援舊版直接存陣列
         if(!Array.isArray(plots))throw new Error("格式不符");
         if(!confirm("將以備份檔覆蓋現有所有田區資料（共"+plots.length+"筆田區），確定還原？"))return;
@@ -6790,14 +6826,14 @@ function renderTools(){
   };
   v.querySelector("#sy-push").onclick=async()=>{
     const res=v.querySelector("#sy-res");res.innerHTML='<div class="info">上傳中…</div>';
-    try{const ts=await cloudPush();_lastPushSnap=JSON.stringify(snapshot());res.innerHTML='<div class="info">✓ 已上傳到雲端（'+new Date(ts).toLocaleString()+'）</div>';}
+    try{const ts=await cloudPush();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;res.innerHTML='<div class="info">✓ 已上傳到雲端（'+new Date(ts).toLocaleString()+'）</div>';}
     catch(e){res.innerHTML='<div class="info" style="color:var(--warn)">上傳失敗：'+e.message+'</div>';}
   };
   v.querySelector("#sy-pull").onclick=async()=>{
     const res=v.querySelector("#sy-res");
     if(!confirm("將以雲端資料覆蓋本機現有資料，確定下載？"))return;
     res.innerHTML='<div class="info">下載中…</div>';
-    try{const ts=await cloudPull();_lastPushSnap=JSON.stringify(snapshot());
+    try{const ts=await cloudPull();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;
       res.innerHTML='<div class="info">✓ 已從雲端下載（'+(ts?new Date(ts).toLocaleString():"")+'）。回總覽查看。</div>';}
     catch(e){res.innerHTML='<div class="info" style="color:var(--warn)">下載失敗：'+e.message+'</div>';}
   };
@@ -7939,6 +7975,7 @@ async function googleSignOut(){
           if(!allowed)localStorage.setItem(_AUTH_EMAIL,user.email);
           sessionStorage.setItem(_SESS_KEY,'1');
           document.getElementById('lock-screen').style.display='none';
+          startupPull();
           var ui=document.getElementById('gauth-status');if(ui)ui.textContent='已登入：'+user.displayName+' ('+user.email+')';
           var gb2=document.getElementById('lock-google-btn');if(gb2){gb2.disabled=false;gb2.style.opacity='1';}
         }else{
@@ -7959,14 +7996,13 @@ const APP_VERSION="OMO-v3 · 0722";
 const t=today();document.getElementById("hd-date").innerHTML=fmtD(t)+"<br>星期"+["日","一","二","三","四","五","六"][t.getDay()]+'<br><span style="color:#fff;font-weight:700;opacity:.95">'+APP_VERSION+'</span>';
 renderDash();
 // 啟動時：若開了自動同步，先從雲端拉取最新，再重繪
-(async function(){const s=loadSync();if(s.auto&&s.config&&s.code){try{await cloudPull();_lastPushSnap=JSON.stringify(snapshot());go("dash");}catch(e){}}})();
+startupPull();
 setInterval(autoSyncTick,15000);
 window.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")autoSyncTick();});
 
-// 不再註冊 Service Worker：主動卸載任何殘留的舊 SW 並清除快取，確保永遠拿到最新版。
-if("serviceWorker" in navigator){
-  navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister())).catch(()=>{});
-  if(window.caches&&caches.keys)caches.keys().then(ks=>ks.forEach(k=>caches.delete(k))).catch(()=>{});
+// Service Worker：網路優先（有網路一律拿最新版），離線時用上次的版本，山上沒訊號也打得開。
+if("serviceWorker" in navigator&&location.protocol==="https:"){
+  navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).catch(()=>{});
 }
 </script>
 

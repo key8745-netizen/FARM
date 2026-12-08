@@ -22,6 +22,8 @@
 
 'use strict';
 
+const { requireOwner } = require('../lib/firebase-auth');
+
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-opus-4-8';
 const MAX_IMAGES = 5;
@@ -94,6 +96,15 @@ function buildUserText(body) {
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'Method Not Allowed' };
+  }
+  // 只有授權的 Google 帳號能呼叫（這支會花 Anthropic API 費用）
+  const gate = await requireOwner(event);
+  if (!gate.ok) {
+    return {
+      statusCode: gate.status,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ok: false, error: gate.error }),
+    };
   }
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
