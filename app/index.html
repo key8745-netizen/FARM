@@ -1113,7 +1113,7 @@ header h1{font-size:1.28rem;margin:0;letter-spacing:0;}
 /* 田區分頁內的折疊卡：統一外框、間距與標題列（狀態由卡內徽章表達，不再用不同框色） */
 .seg-pane > div:has(> [class$="-hd"]){border:1px solid var(--line)!important;border-radius:14px!important;padding:0!important;background:var(--card)!important;box-shadow:none!important;margin:0 0 8px!important;overflow:hidden;}
 .seg-pane > div > [class$="-hd"]{padding:12px 14px!important;flex-wrap:wrap;row-gap:4px;}
-.seg-pane > div > [class$="-hd"] > :nth-child(2){flex:1 1 auto;white-space:nowrap;}
+.seg-pane:is([data-tab=guide],[data-tab=harv]) > div > [class$="-hd"] > :nth-child(2){flex:1 1 auto;white-space:nowrap;}
 </style>
 
 </head>
@@ -5320,6 +5320,45 @@ function archiveModal(id){
   document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
   document.getElementById("ar-del").onclick=()=>{if(!confirm("從歷史刪除這一季？刪除後無法復原。"))return;saveArch(loadArch().filter(e=>e.id!==id));mr.innerHTML="";renderPlots();};
 }
+/* ---------- 依積熱（GDD）預估開採日：用自己的紀錄校正，不用憑空的標準值 ---------- */
+const gddDay=(hi,lo,base)=>Math.max(0,((+hi+ +lo)/2)-base);
+const _dd=(a,b)=>Math.round((parseD(b)-parseD(a))/DAY);
+function gddSeries(from,to,base){
+  const w=loadWeather().filter(x=>x.date>=from&&x.date<=to&&x.tmax!=null&&x.tmin!=null&&x.tmax!==""&&x.tmin!=="");
+  return {gdd:w.reduce((a,x)=>a+gddDay(x.tmax,x.tmin,base),0),recDays:w.length,days:_dd(from,to)+1,rows:w};
+}
+// 這個作物從定植到第一次採收實際需要多少積熱：取自已採收過的季別（含歷史），天氣紀錄要涵蓋該期間 80% 以上
+function gddRequirement(crop){
+  const base=CROP_GDD_BASE[crop]||10;const xs=[];
+  const take=po=>{if(!po||po.crop!==crop||!po.date)return;
+    const f=(po.records||[]).filter(h=>h.type==="harv"&&+h.qty>0).map(h=>h.date).sort()[0];if(!f||f<=po.date)return;
+    const sr=gddSeries(po.date,f,base);if(sr.recDays>=sr.days*0.8)xs.push(sr.gdd*sr.days/sr.recDays);};
+  loadArch().forEach(a=>take(a.plot));load().forEach(take);
+  return xs.length?{gdd:xs.reduce((a,b)=>a+b,0)/xs.length,n:xs.length}:null;
+}
+function gddForecast(r){
+  const c=CROPS[r.crop];if(!c||!r.date)return null;
+  if((r.records||[]).some(h=>h.type==="harv"&&+h.qty>0))return null;   // 已開採就不用預估
+  const now=fmtD(today());if(now<r.date)return null;
+  const req=gddRequirement(r.crop);if(!req)return {status:"uncalibrated"};
+  const base=CROP_GDD_BASE[r.crop]||10;const sr=gddSeries(r.date,now,base);
+  if(sr.recDays<Math.max(5,sr.days*0.7))return {status:"coverage",recDays:sr.recDays,days:sr.days};
+  const acc=sr.gdd*sr.days/sr.recDays;
+  const recent=sr.rows.slice().sort((a,b)=>a.date<b.date?1:-1).slice(0,14);
+  const rate=recent.reduce((a,x)=>a+gddDay(x.tmax,x.tmin,base),0)/recent.length;
+  const fixed=addD(parseD(r.date),c.grow);
+  if(!(rate>0.3))return {status:"cold",fixed,acc:Math.round(acc),req:Math.round(req.gdd)};
+  const left=Math.max(0,Math.ceil((req.gdd-acc)/rate));const pred=addD(today(),left);
+  return {status:"ok",pred,fixed,diff:Math.round((pred-fixed)/DAY),n:req.n,acc:Math.round(acc),req:Math.round(req.gdd),rate:Math.round(rate*10)/10,pct:Math.min(100,Math.round(acc/req.gdd*100))};
+}
+function renderGddForecast(r){
+  const f=gddForecast(r);if(!f||f.status!=="ok"&&f.status!=="cold")return "";
+  if(f.status==="cold")return '<div class="card gdd-fc"><b>🌡️ 積熱預估</b><div style="font-size:.84rem;margin-top:4px">最近太冷，作物幾乎沒在累積生長熱量（已累積 '+f.acc+' / 約需 '+f.req+'）。一般天數算法的 '+md(f.fixed)+' 開採可能會延後。</div></div>';
+  const d=f.diff;const cmp=d===0?"和一般天數差不多":d>0?"比一般天數（"+md(f.fixed)+"）<b>晚 "+d+" 天</b>":"比一般天數（"+md(f.fixed)+"）<b>早 "+(-d)+" 天</b>";
+  return '<div class="card gdd-fc"><b>🌡️ 依你記錄的溫度，預估 '+md(f.pred)+' 開始採收</b>'+
+    '<div style="font-size:.82rem;margin-top:4px">'+cmp+'。目前累積 '+f.acc+' / 約需 '+f.req+' 度日（'+f.pct+'%），最近每天約 +'+f.rate+'。</div>'+
+    '<div class="note" style="margin:4px 0 0">依你 '+f.n+' 季的實際紀錄校正；天氣持續記錄才會準。契作供貨、用藥安全期請以這個日期為準再預留幾天。</div></div>';
+}
 function renderProfitCard(r){
   const harvRecs=(r.records||[]).filter(x=>x.type==="harv"&&(+x.qty||0)>0);
   const costRecs=(r.records||[]).filter(x=>x.type==="cost"&&(+x.amount||0)>0);
@@ -5874,6 +5913,7 @@ function renderPlots(){
       '<button id="dlog-btn" style="grid-column:1/-1"><span class="qi">📒</span>診斷紀錄 <span id="dlog-badge" style="color:var(--warn);font-weight:700"></span></button></div></div>'+
     ecChart+
     harvChart+
+    renderGddForecast(r)+
     renderActualRevenue(r)+
     renderProfitCard(r)+
     '<div class="card"><h3 style="margin:0 0 6px;font-size:1rem">紀錄歷史 <span style="color:var(--ink-soft);font-weight:400;font-size:.8rem">('+((r.records||[]).length)+' 筆)</span></h3>'+(recs||'<div class="empty" style="padding:16px">尚無紀錄，用上方按鈕登錄。</div>')+'</div>'+
@@ -8270,11 +8310,12 @@ function renderTools(){
       wxGdd.style.display='block';
       var gRows=active.map(function(r){
         var c=CROPS[r.crop],base=CROP_GDD_BASE[r.crop]||10;
-        var matched=wAll.filter(function(w){return w.date>=r.date&&w.date<=today();});
+        var matched=wAll.filter(function(w){return w.date>=r.date&&w.date<=fmtD(today());});
         var gdd=matched.reduce(function(s,w){return s+gddD(w.tmax||0,w.tmin||0,base);},0);
         var avgD=matched.length?gdd/matched.length:6;
         var pct=matched.length>=5&&avgD>0?Math.min(100,Math.round(gdd/(avgD*c.grow)*100)):
           Math.min(100,Math.round(Math.floor((new Date(today())-new Date(r.date))/DAY)/c.grow*100));
+        var fc=gddForecast(r);if(fc&&fc.status==='ok')pct=fc.pct;   // 有自己的校正資料時，用實際需要的積熱算進度
         var col=pct<40?'var(--grow)':pct<75?'var(--harv)':'var(--accent)';
         return'<div style="margin-bottom:10px">'+
           '<div style="display:flex;justify-content:space-between;font-size:.78rem;margin-bottom:4px">'+
@@ -8286,7 +8327,8 @@ function renderTools(){
           '</div></div>';
       }).join('');
       wxGdd.innerHTML='<h3 style="margin:0 0 8px;font-size:.9rem">🌿 各田區積熱進度（GDD）</h3>'+
-        '<p class="note" style="margin:0 0 10px">積熱（GDD）反映作物生理生長速度。比單純天數更能預測採收時機，記錄 7 天以上精度大幅提升。</p>'+
+        '<p class="note" style="margin:0 0 10px">積熱（GDD）反映作物生理生長速度。'+(function(){const cs=[...new Set(active.map(r=>r.crop))];const cal=cs.map(c=>{const q=gddRequirement(c);return q?c+'（'+q.n+' 季）':null;}).filter(Boolean);
+          return cal.length?'已用你的紀錄校正：'+cal.join('、')+'，田區頁會顯示預估開採日。':'還沒有校正資料：持續記錄天氣，等一季從定植到第一次採收都有紀錄後，App 會算出這個作物在你溫室實際需要多少積熱，之後就能預估開採日。';})()+'</p>'+
         gRows;
     };
     v.querySelector('#wx-save').onclick=function(){
@@ -8562,7 +8604,7 @@ const PLOT_TABS=[["today","今天"],["guide","照顧指南"],["harv","採收銷�
 function _plotCardTab(el){
   const ttl=(el.querySelector("h3,h4")||el).textContent.trim().replace(/\s+/g," ");const cls=el.className||"";
   if(el.id==="delp"||el.id==="endseason"||/^紀錄歷史/.test(ttl))return "log";
-  if(/^(今日待辦|快速登錄紀錄)/.test(ttl)||/health-alerts|act-strip|week-plan-card/.test(cls)||/^📊\s*農場健康總覽|農場健康總覽/.test(ttl.slice(0,12)))return "today";
+  if(/^(今日待辦|快速登錄紀錄)/.test(ttl)||/health-alerts|act-strip|week-plan-card|gdd-fc/.test(cls)||/^📊\s*農場健康總覽|農場健康總覽/.test(ttl.slice(0,12)))return "today";
   if(/rev-card|hp-card|hsc-card|hm-card|gpk-card|phg-card|profit-card/.test(cls)||/採收時機|通路|收益|輪作|下輪|採收安全|採後|採收期進行中/.test(ttl.slice(0,20)))return "harv";
   if(el.querySelector("svg")&&/EC|pH/.test(ttl.slice(0,30)))return "log";
   return "guide";
