@@ -5589,7 +5589,8 @@ function renderPlots(){
       '<button data-log="obs"><span class="qi">👀</span>觀察</button>'+
       '<button data-log="ipm"><span class="qi">🪤</span>黏板巡查</button>'+
       '<button data-log="cost"><span class="qi">💰</span>成本登錄</button>'+
-      '<button data-log="ai" style="grid-column:1/-1;background:var(--accent);color:#fff;border:none"><span class="qi">📸</span>每日拍照 + AI 診斷</button></div></div>'+
+      '<button data-log="ai" style="grid-column:1/-1;background:var(--accent);color:#fff;border:none"><span class="qi">📸</span>每日拍照 + AI 診斷</button>'+
+      '<button id="dlog-btn" style="grid-column:1/-1"><span class="qi">📒</span>診斷紀錄 <span id="dlog-badge" style="color:var(--warn);font-weight:700"></span></button></div></div>'+
     ecChart+
     harvChart+
     renderProfitCard(r)+
@@ -5599,6 +5600,8 @@ function renderPlots(){
   v.querySelector("#delp").onclick=()=>{if(confirm("確定刪除「"+r.plot+"」及其所有紀錄？")){const p=load();p.splice(CUR,1);save(p);CUR=null;renderPlots();}};
   v.querySelectorAll(".task input").forEach(b=>b.onchange=()=>localStorage.setItem(b.dataset.k,b.checked?"1":"0"));
   v.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>b.dataset.log==="ai"?aiModal():logModal(b.dataset.log));
+  v.querySelector("#dlog-btn").onclick=()=>diagListModal();
+  diagPendingCount(r).then(n=>{const el=v.querySelector("#dlog-badge");if(el&&n)el.textContent="（"+n+" 筆待補確診）";});
   v.querySelectorAll(".del[data-r]").forEach(b=>b.onclick=()=>{const p=load();p[CUR].records.splice(+b.dataset.r,1);save(p);renderPlots();});
 }
 
@@ -5757,14 +5760,151 @@ function compressImage(file,max,q){return new Promise((res,rej)=>{
     const c=document.createElement("canvas");c.width=w;c.height=h;
     c.getContext("2d").drawImage(img,0,0,w,h);res(c.toDataURL("image/jpeg",q));};
   img.onerror=()=>{URL.revokeObjectURL(url);rej(new Error("讀取圖片失敗"));};img.src=url;});}
+/* ---------- AI 診斷紀錄（照片存在本機 IndexedDB，可補填確診結果） ---------- */
+// localStorage 只有約 5MB 放不下照片，所以照片與診斷存在 IndexedDB（容量大得多）。
+// 注意：這份紀錄只在這台裝置，不會雲端同步 → 工具頁可匯出 / 匯入備份。
+const escH=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const plotKey=r=>[r.plot,r.crop,r.date].join("|");
+const _aiUses=()=>{try{return +localStorage.getItem("farm-ai-uses")||0;}catch(_){return 0;}};
+const _aiUsed=()=>{try{localStorage.setItem("farm-ai-uses",String(_aiUses()+1));}catch(_){}};
+const DIAG_SOURCES=["農業改良場","植物醫師","農會／產銷班","有經驗的農友","自行判斷"];
+const DIAG_OUTCOMES=["觀察中","有效","部分改善","無效"];
+const DIAG_AI_VERDICT=["正確","部分正確","錯誤","無法判斷"];
+let _diagDbP=null;
+function diagDb(){
+  if(_diagDbP)return _diagDbP;
+  _diagDbP=new Promise((res,rej)=>{
+    if(!window.indexedDB){rej(new Error("此瀏覽器不支援本機照片儲存"));return;}
+    const rq=indexedDB.open("farm-diag",1);
+    rq.onupgradeneeded=()=>{const db=rq.result;if(!db.objectStoreNames.contains("entries")){const st=db.createObjectStore("entries",{keyPath:"id"});st.createIndex("plotKey","plotKey");}};
+    rq.onsuccess=()=>res(rq.result);
+    rq.onerror=()=>rej(rq.error||new Error("無法開啟本機資料庫"));
+  });
+  _diagDbP.catch(()=>{_diagDbP=null;});
+  return _diagDbP;
+}
+async function diagTx(mode,fn){const db=await diagDb();return new Promise((res,rej)=>{
+  const tx=db.transaction("entries",mode);const st=tx.objectStore("entries");let out;
+  Promise.resolve(fn(st,v=>{out=v;})).catch(rej);
+  tx.oncomplete=()=>res(out);tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error("寫入失敗（儲存空間可能不足）"));});}
+const diagPut=e=>diagTx("readwrite",st=>{st.put(e);});
+const diagDel=id=>diagTx("readwrite",st=>{st.delete(id);});
+const diagGet=id=>diagTx("readonly",(st,set)=>{const q=st.get(id);q.onsuccess=()=>set(q.result||null);});
+const diagAll=()=>diagTx("readonly",(st,set)=>{const q=st.getAll();q.onsuccess=()=>set((q.result||[]).sort((a,b)=>b.at.localeCompare(a.at)));});
+async function diagForPlot(r){const k=plotKey(r);return (await diagAll()).filter(e=>e.plotKey===k);}
+async function diagSave(entry){
+  entry.id=entry.id||("d"+Date.now()+Math.random().toString(36).slice(2,7));
+  entry.at=entry.at||new Date().toISOString();
+  await diagPut(entry);
+  // 請瀏覽器不要在空間緊張時自動清掉這份資料
+  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(_){}
+  return entry;
+}
+const diagPending=e=>!e.confirmed;
+// 待確認且超過 3 天的筆數（提醒補填）
+async function diagPendingCount(r){try{const cut=Date.now()-3*DAY;return (await diagForPlot(r)).filter(e=>diagPending(e)&&Date.parse(e.at)<cut).length;}catch(_){return 0;}}
+function diagStats(all){const conf=all.filter(e=>e.confirmed);const judged=conf.filter(e=>e.confirmed.aiVerdict&&e.confirmed.aiVerdict!=="無法判斷");
+  const right=judged.filter(e=>e.confirmed.aiVerdict==="正確").length,part=judged.filter(e=>e.confirmed.aiVerdict==="部分正確").length;
+  return {total:all.length,confirmed:conf.length,judged:judged.length,right,part,photos:all.reduce((n,e)=>n+(e.images||[]).length,0)};}
+function fmtAt(iso){const d=new Date(iso);return fmtD(d)+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
+
+// 田區的診斷紀錄列表
+async function diagListModal(){
+  const r=load()[CUR];if(!r)return;const mr=document.getElementById("modal-root");
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>📒 診斷紀錄</h3><p class="note">'+escH(r.plot)+' · '+escH(r.crop)+'｜照片只存在這台裝置，記得定期到「工具 → 診斷紀錄」匯出備份。</p><div id="dl-list"><div class="info">讀取中…</div></div><button class="btn sec" id="dl-x" style="margin-top:10px">關閉</button></div></div>';
+  document.getElementById("dl-x").onclick=()=>{mr.innerHTML="";renderPlots();};
+  document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg"){mr.innerHTML="";renderPlots();}};
+  const box=document.getElementById("dl-list");
+  let list;try{list=await diagForPlot(r);}catch(e){box.innerHTML='<div class="info" style="color:var(--warn)">'+escH(e.message)+'</div>';return;}
+  if(!list.length){box.innerHTML='<div class="empty" style="padding:16px">還沒有診斷紀錄。用「📸 每日拍照 + AI 診斷」診斷後會自動存在這裡。</div>';return;}
+  box.innerHTML=list.map(e=>{const g=e.diagnosis||{};const c=e.confirmed;
+    return '<div class="card tap" data-did="'+escH(e.id)+'" style="padding:10px;margin-bottom:8px;cursor:pointer">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px;font-size:.78rem;color:var(--ink-soft)"><span>'+fmtAt(e.at)+'（第'+escH(e.ageDays)+'天）</span>'+
+      (c?'<span style="color:var(--accent);font-weight:700">✅ 已確診</span>':'<span style="color:var(--warn);font-weight:700">⏳ 待確認</span>')+'</div>'+
+      ((e.images||[]).length?'<div style="display:flex;gap:4px;margin:6px 0">'+e.images.slice(0,5).map(s=>'<img src="'+s+'" style="width:44px;height:44px;object-fit:cover;border-radius:6px">').join("")+'</div>':'')+
+      '<div style="font-size:.85rem"><b>AI：</b>'+escH(g.狀態||"（無結構化結果）")+(g.信心?'<span style="color:var(--ink-soft)">（信心 '+escH(g.信心)+'）</span>':'')+'</div>'+
+      (c?'<div style="font-size:.85rem;margin-top:2px"><b>確診：</b>'+escH(c.cause)+(c.aiVerdict?'<span style="color:var(--ink-soft)">｜AI '+escH(c.aiVerdict)+'</span>':'')+'</div>':'')+
+    '</div>';}).join("");
+  box.querySelectorAll("[data-did]").forEach(el=>el.onclick=()=>diagDetailModal(el.dataset.did));
+}
+
+// 單筆：看照片與 AI 結果，補填確診結果
+async function diagDetailModal(id){
+  const mr=document.getElementById("modal-root");const e=await diagGet(id);if(!e){diagListModal();return;}
+  const g=e.diagnosis||{};const c=e.confirmed||{};
+  const opt=(arr,cur)=>'<option value="">請選擇</option>'+arr.map(x=>'<option'+(x===cur?' selected':'')+'>'+x+'</option>').join("");
+  const acts=g.處置?["灌溉","施肥","用藥","其他"].filter(k=>g.處置[k]).map(k=>"· <b>"+k+"</b>："+escH(g.處置[k])).join("<br>"):"";
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>📒 '+fmtAt(e.at)+'</h3><p class="note">'+escH(e.plot)+' · '+escH(e.crop)+'（第'+escH(e.ageDays)+'天/'+escH(e.stage)+'）</p>'+
+    ((e.images||[]).length?'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px">'+e.images.map(s=>'<img class="dc-img" src="'+s+'" style="width:96px;height:96px;object-fit:cover;border-radius:8px;cursor:zoom-in">').join("")+'</div><div class="note" style="margin:0 0 8px">點照片可放大／縮小</div>':'')+
+    (e.observation?'<div style="font-size:.82rem;margin-bottom:6px"><b>當時觀察：</b>'+escH(e.observation)+'</div>':'')+
+    '<div class="res" style="margin-bottom:10px"><h4>🤖 AI 判斷（信心：'+escH(g.信心||"?")+'）</h4>'+
+      '<div style="font-size:.86rem"><b>'+escH(g.狀態||"")+'</b></div>'+
+      (g.問題&&g.問題.length?'<div style="font-size:.82rem;margin-top:4px">'+g.問題.map(x=>"· "+escH(x)).join("<br>")+'</div>':'')+
+      (acts?'<div style="font-size:.82rem;margin-top:4px">'+acts+'</div>':'')+
+      (!e.diagnosis&&e.raw?'<div style="white-space:pre-wrap;font-size:.8rem">'+escH(e.raw)+'</div>':'')+
+    '</div>'+
+    '<h4 style="margin:6px 0">✅ 確診結果（事後補填）</h4>'+
+    '<p class="note" style="margin-top:0">填寫實際病因與處理結果，累積成你自己的「有正確答案」照片庫，之後可用來比較哪個 AI 模型最準。</p>'+
+    '<label class="f">實際病因</label><input class="t" id="dc-cause" placeholder="例如：番茄晚疫病、缺鈣（尻腐）" value="'+escH(c.cause||"")+'">'+
+    '<div class="row2"><div><label class="f">誰確認的</label><select class="t" id="dc-src">'+opt(DIAG_SOURCES,c.source)+'</select></div>'+
+    '<div><label class="f">AI 判斷</label><select class="t" id="dc-ai">'+opt(DIAG_AI_VERDICT,c.aiVerdict)+'</select></div></div>'+
+    '<label class="f">實際處理方式</label><input class="t" id="dc-treat" placeholder="例如：摘除病葉＋加強通風，噴登記藥劑 OO" value="'+escH(c.treatment||"")+'">'+
+    '<label class="f">處理結果</label><select class="t" id="dc-out">'+opt(DIAG_OUTCOMES,c.outcome)+'</select>'+
+    '<label class="f">備註</label><textarea class="t" id="dc-note" placeholder="其他觀察">'+escH(c.note||"")+'</textarea>'+
+    '<div id="dc-msg" style="font-size:.78rem;min-height:16px;margin:4px 0"></div>'+
+    '<button class="btn" id="dc-save">儲存確診結果</button>'+
+    '<div class="row2" style="margin-top:8px"><button class="btn sec" id="dc-back">← 回列表</button><button class="btn sec" id="dc-del" style="color:var(--warn)">刪除這筆</button></div>'+
+  '</div></div>';
+  const $=x=>document.getElementById(x);
+  $("mbg").onclick=ev=>{if(ev.target.id==="mbg"){mr.innerHTML="";renderPlots();}};
+  document.querySelectorAll(".dc-img").forEach(im=>im.onclick=()=>{const big=im.style.width==="100%";im.style.width=big?"96px":"100%";im.style.height=big?"96px":"auto";im.style.objectFit=big?"cover":"contain";im.style.cursor=big?"zoom-in":"zoom-out";});
+  $("dc-back").onclick=()=>diagListModal();
+  $("dc-del").onclick=async()=>{if(!confirm("刪除這筆診斷紀錄與照片？刪除後無法復原。"))return;await diagDel(e.id);diagListModal();};
+  $("dc-save").onclick=async()=>{
+    const cause=$("dc-cause").value.trim();
+    if(!cause){$("dc-msg").style.color="var(--warn)";$("dc-msg").textContent="請至少填寫「實際病因」（不確定可填「仍不確定」）";return;}
+    e.confirmed={cause,source:$("dc-src").value,aiVerdict:$("dc-ai").value,treatment:$("dc-treat").value.trim(),outcome:$("dc-out").value,note:$("dc-note").value.trim(),at:new Date().toISOString()};
+    try{await diagPut(e);$("dc-msg").style.color="var(--accent)";$("dc-msg").textContent="✓ 已儲存";setTimeout(()=>diagListModal(),500);}
+    catch(err){$("dc-msg").style.color="var(--warn)";$("dc-msg").textContent="儲存失敗："+err.message;}
+  };
+}
+
+// 匯出 / 匯入（含照片，JSON 檔）
+async function diagExport(){
+  const all=await diagAll();if(!all.length)throw new Error("還沒有診斷紀錄");
+  const blob=new Blob([JSON.stringify({app:"farm-diag",version:1,exportedAt:new Date().toISOString(),entries:all})],{type:"application/json"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="farm-diagnosis-"+fmtD(today())+".json";
+  document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+  return {count:all.length,mb:(blob.size/1048576).toFixed(1)};
+}
+async function diagImport(file){
+  const data=JSON.parse(await file.text());
+  if(!data||data.app!=="farm-diag"||!Array.isArray(data.entries))throw new Error("不是診斷紀錄備份檔");
+  const isImg=s=>typeof s==="string"&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s);
+  let n=0;
+  for(const raw of data.entries){
+    if(!raw||typeof raw.id!=="string"||typeof raw.at!=="string")continue;
+    const e=sanitizeDeep(Object.assign({},raw,{images:[]}));
+    e.images=(raw.images||[]).filter(isImg).slice(0,5);  // 照片只接受合法的圖片 data URL
+    await diagPut(e);n++;
+  }
+  return n;
+}
 function aiModal(){
   const r=load()[CUR];if(!r)return;const c=CROPS[r.crop];const[st,,age]=stageOf(r);const mr=document.getElementById("modal-root");
   // 近期趨勢：最近幾筆 EC 與觀察
   const ecs=(r.records||[]).filter(x=>x.type==="ecph"&&x.ec).slice(-4).map(x=>md(parseD(x.date))+" EC"+x.ec).join("、");
   let imgs=[];
   mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>📸 每日拍照 + AI 診斷</h3><p class="note">'+r.plot+' · '+r.crop+'（第'+Math.max(age,0)+'天/'+st+'）</p>'+
-    '<div class="info" style="margin-bottom:8px">拍生長點/新葉、異常部位特寫最有用；放硬幣當比例尺、白紙校色更準。</div>'+
-    '<label class="f">照片（可多張，建議 1–5 張）</label><input class="t" id="ai-file" type="file" accept="image/*" multiple>'+
+    '<details class="info" style="margin-bottom:8px"'+(_aiUses()<5?' open':'')+'><summary style="cursor:pointer;font-weight:700">📷 怎麼拍 AI 才看得準（建議 3–5 張）</summary>'+
+      '<ol style="margin:6px 0 4px 18px;padding:0;font-size:.82rem;line-height:1.65">'+
+      '<li><b>整株</b>：看症狀在上位葉還是下位葉、單株還是一整片</li>'+
+      '<li><b>病斑特寫</b>：對焦清楚，病斑佔畫面一半以上</li>'+
+      '<li><b>葉背</b>：蟲、卵、黴層常躲在葉背</li>'+
+      '<li><b>健康葉對照</b>：同一株或旁邊正常的葉子</li>'+
+      '<li><b>果實／莖基部</b>：有症狀才拍</li></ol>'+
+      '<div style="font-size:.78rem;color:var(--ink-soft)">自然光、不要逆光、不開閃光燈；同一部位多拍一張挑清楚的；放硬幣當比例尺、白紙校色更準。</div></details>'+
+    '<label class="f">照片（最多 5 張）<span id="ai-cnt" style="font-weight:400;color:var(--ink-soft)"></span></label><input class="t" id="ai-file" type="file" accept="image/*" multiple>'+
     '<div id="ai-thumbs" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0"></div>'+
     '<div class="row2"><div><label class="f">給液 EC</label><input class="t" id="ai-gec" type="number" step="0.1" placeholder="2.5"></div><div><label class="f">給液 pH</label><input class="t" id="ai-gph" type="number" step="0.1" placeholder="6.0"></div></div>'+
     '<div class="row2"><div><label class="f">排液 EC</label><input class="t" id="ai-dec" type="number" step="0.1" placeholder="3.0"></div><div><label class="f">排液 pH</label><input class="t" id="ai-dph" type="number" step="0.1" placeholder="6.2"></div></div>'+
@@ -5786,11 +5926,21 @@ function aiModal(){
     }catch(e){}
   })();
   const thumbs=document.getElementById("ai-thumbs");
+  function drawThumbs(){
+    thumbs.innerHTML="";
+    imgs.forEach((d,i)=>{const w=document.createElement("div");w.style.cssText="position:relative";
+      const im=document.createElement("img");im.src=d;im.style.cssText="width:64px;height:64px;object-fit:cover;border-radius:8px;display:block";
+      const x=document.createElement("button");x.textContent="✕";x.title="移除這張";
+      x.style.cssText="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:none;background:rgba(0,0,0,.65);color:#fff;font-size:.7rem;cursor:pointer;padding:0";
+      x.onclick=()=>{imgs.splice(i,1);drawThumbs();};
+      w.appendChild(im);w.appendChild(x);thumbs.appendChild(w);});
+    const n=imgs.length;document.getElementById("ai-cnt").textContent=n?"　已選 "+n+" 張"+(n<3?"（建議再補 "+(3-n)+" 張：整株／特寫／葉背）":""):"";
+  }
   document.getElementById("ai-file").onchange=async function(){
     for(const f of Array.from(this.files).slice(0,5-imgs.length)){
-      try{const d=await compressImage(f,1024,0.7);imgs.push(d);
-        const im=document.createElement("img");im.src=d;im.style.cssText="width:64px;height:64px;object-fit:cover;border-radius:8px";thumbs.appendChild(im);}catch(e){}
+      try{imgs.push(await compressImage(f,1024,0.7));}catch(e){}
     }
+    this.value="";drawThumbs();
   };
   document.getElementById("ai-go").onclick=async()=>{
     const res=document.getElementById("ai-res");
@@ -5806,7 +5956,13 @@ function aiModal(){
       let d;try{d=await rp.json();}catch(_){d={ok:false,error:(rp.status===502||rp.status===504)?"AI 診斷逾時（超過伺服器時間上限）。請減少照片張數再試，或在 Netlify 把 DIAGNOSE_MODEL 改成較快的模型。":"伺服器回應異常（"+rp.status+"）"};}
       if(!d.ok){res.innerHTML='<div class="info" style="color:var(--warn);margin-top:10px">'+(d.error||"診斷失敗")+'<br><br>此功能需部署到 Netlify，並在環境變數設定 ANTHROPIC_API_KEY、FIREBASE_PROJECT_ID、ALLOWED_EMAILS。</div>';return;}
       const g=d.diagnosis;
-      if(!g){res.innerHTML='<div class="res" style="margin-top:10px"><h4>AI 回覆</h4><div style="white-space:pre-wrap;font-size:.88rem">'+(d.raw||"").replace(/</g,"&lt;")+'</div></div>';return;}
+      // 存入診斷紀錄（照片＋AI 判斷），之後可補填確診結果
+      _aiUsed();
+      let savedNote;
+      try{await diagSave({plotKey:plotKey(r),plot:r.plot,crop:r.crop,stage:st,ageDays:Math.max(age,0),data:data,observation:obs,images:imgs.slice(),diagnosis:g||null,raw:d.raw||"",model:d.model||null,confirmed:null});
+        savedNote='<div class="foot" style="text-align:left;color:var(--accent)">📒 已存入診斷紀錄（'+imgs.length+' 張照片）。之後確認病因，請到「📒 診斷紀錄」補填。</div>';}
+      catch(e){savedNote='<div class="foot" style="text-align:left;color:var(--warn)">診斷紀錄未能存檔：'+escH(e.message)+'</div>';}
+      if(!g){res.innerHTML='<div class="res" style="margin-top:10px"><h4>AI 回覆</h4><div style="white-space:pre-wrap;font-size:.88rem">'+(d.raw||"").replace(/</g,"&lt;")+'</div></div>'+savedNote;return;}
       const acts=[];if(g.處置){["灌溉","施肥","用藥","其他"].forEach(k=>{if(g.處置[k]&&!/維持|暫不|無/.test(g.處置[k]))acts.push(k+"："+g.處置[k]);});}
       res.innerHTML='<div class="res" style="margin-top:10px"><h4>🤖 AI 診斷（信心：'+(g.信心||"?")+'）</h4>'+
         '<div class="info" style="margin:0 0 8px"><b>'+(g.狀態||"")+'</b></div>'+
@@ -5817,7 +5973,7 @@ function aiModal(){
         (g.採收建議?'<div style="font-size:.82rem;color:var(--harv);margin-bottom:6px;padding:6px 8px;background:var(--harv-bg);border-radius:6px">🧺 '+g.採收建議+'</div>':'')+
         (g.資料缺口&&g.資料缺口.length?'<div style="font-size:.8rem;color:var(--ink-soft);margin-bottom:4px">補充資料：'+g.資料缺口.join("、")+'</div>':'')+
         (g.追蹤?'<div style="font-size:.8rem;color:var(--ink-soft)">追蹤：'+g.追蹤+'</div>':'')+
-        '<div class="foot" style="text-align:left">AI 判斷僅供參考，用藥前務必查植保系統登記藥並守安全採收期。</div>'+
+        '<div class="foot" style="text-align:left">AI 判斷僅供參考，用藥前務必查植保系統登記藥並守安全採收期。</div>'+savedNote+
         '<button class="btn" id="ai-apply" style="margin-top:6px">套用為今日動態調整並存紀錄</button></div>';
       const ap=document.getElementById("ai-apply");if(ap)ap.onclick=()=>{
         const cur=getDyn(CUR);
@@ -6272,6 +6428,10 @@ function renderTools(){
     '</div>'+
     '<div id="pin-msg" style="font-size:.74rem;margin-top:8px;min-height:18px"></div>'+
     '</div>'+
+    '<h2 style="margin-top:22px">📒 AI 診斷紀錄</h2><p class="note">每次 AI 診斷的照片與結果存在這台手機。補填「確診結果」後，就能看出 AI 判得準不準。照片不會雲端同步，請定期匯出備份。</p>'+
+    '<div class="card"><div id="dg-stats" style="font-size:.85rem;margin-bottom:10px">讀取中…</div>'+
+    '<div class="row2"><button class="btn" id="dg-exp">⬇ 匯出（含照片）</button><button class="btn sec" id="dg-imp">⬆ 匯入備份</button></div>'+
+    '<input type="file" id="dg-file" accept=".json" style="display:none"><div id="dg-res"></div></div>'+
     '<h2 style="margin-top:22px">資料備份 / 還原</h2><p class="note">App 資料存在瀏覽器，清除快取會消失。定期備份 JSON 檔到手機相簿或雲端，需要時可還原。</p>'+
     '<div class="card"><div class="row2">'+
     '<button class="btn" id="bk-exp">⬇ 備份下載 JSON</button>'+
@@ -6816,6 +6976,22 @@ function renderTools(){
     v.querySelector("#bk-res").innerHTML='<div class="info">已下載備份檔案，請存到相簿或雲端。</div>';
   };
   // 還原：讀取 JSON
+  // AI 診斷紀錄：統計、匯出、匯入
+  (function(){
+    const st=v.querySelector("#dg-stats"),out=v.querySelector("#dg-res");
+    const show=async()=>{try{const a=await diagAll();const x=diagStats(a);
+      if(!x.total){st.innerHTML='還沒有診斷紀錄。到田區用「📸 每日拍照 + AI 診斷」後會自動累積。';return;}
+      st.innerHTML='共 <b>'+x.total+'</b> 筆（'+x.photos+' 張照片），已補確診 <b>'+x.confirmed+'</b> 筆'+
+        (x.judged?'<br>AI 判斷：正確 <b>'+x.right+'</b>、部分正確 '+x.part+'、錯誤 '+(x.judged-x.right-x.part)+'（共 '+x.judged+' 筆可評分，完全正確率 <b>'+Math.round(x.right/x.judged*100)+'%</b>）'+(x.judged<20?'<br><span style="color:var(--ink-soft)">累積 20 筆以上再看準確率比較可靠。</span>':''):'<br><span style="color:var(--ink-soft)">補填確診結果並勾選「AI 判斷」對不對，這裡就會顯示 AI 的準確率。</span>');}
+      catch(e){st.innerHTML='<span style="color:var(--warn)">'+escH(e.message)+'</span>';}};
+    show();
+    v.querySelector("#dg-exp").onclick=async()=>{try{const r=await diagExport();out.innerHTML='<div class="info">✓ 已匯出 '+r.count+' 筆（約 '+r.mb+' MB）。請存到雲端硬碟或電腦。</div>';}
+      catch(e){out.innerHTML='<div class="info" style="color:var(--warn)">匯出失敗：'+escH(e.message)+'</div>';}};
+    v.querySelector("#dg-imp").onclick=()=>v.querySelector("#dg-file").click();
+    v.querySelector("#dg-file").onchange=async function(){const f=this.files[0];this.value="";if(!f)return;
+      try{const n=await diagImport(f);out.innerHTML='<div class="info">✓ 已匯入 '+n+' 筆（同一筆會以備份檔為準）。</div>';show();}
+      catch(e){out.innerHTML='<div class="info" style="color:var(--warn)">匯入失敗：'+escH(e.message)+'</div>';}};
+  })();
   v.querySelector("#bk-imp").onclick=()=>v.querySelector("#bk-file").click();
   v.querySelector("#bk-file").onchange=function(){
     const file=this.files[0];if(!file)return;

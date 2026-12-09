@@ -193,7 +193,7 @@ exports.handler = async (event) => {
     return {
       statusCode: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ok: true, diagnosis: diagnosis, raw: raw }),
+      body: JSON.stringify({ ok: true, diagnosis: diagnosis, raw: raw, model: json.model || MODEL }),
     };
   } catch (e) {
     const msg = e.name === 'AbortError' ? 'AI 診斷逾時，請減少照片數量或稍後再試。' : ('診斷失敗：' + e.message);
