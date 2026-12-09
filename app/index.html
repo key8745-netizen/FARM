@@ -1388,7 +1388,8 @@ const loadWeather=()=>{try{return JSON.parse(localStorage.getItem('farm-weather'
 const saveWeather=a=>lsSet('farm-weather',JSON.stringify(a));
 const CROP_GDD_BASE={'牛番茄':10,'玉女番茄':10,'彩椒':10,'高山草莓':7,'高麗菜':5,'敏豆':10,'小黃瓜':10,'茄子':12,'甜玉米':10,'栗子南瓜':10,'百香果':15,'茭白筍':15};
 // 收集/寫回本機全部資料
-const snapshot=()=>({plots:load(),contracts:loadC(),idxOverride:loadIdxOv(),favMarkets:loadFav()});
+// 雲端同步與備份涵蓋的全部資料（天氣紀錄、每日行情紀錄原本漏掉，換手機會消失）
+const snapshot=()=>({plots:load(),contracts:loadC(),idxOverride:loadIdxOv(),favMarkets:loadFav(),weather:loadWeather(),mktPrices:loadMkt()});
 // 外部來源資料（雲端下載、備份還原）的文字一律中和 HTML 特殊字元，
 // 防止有人在同步文件裡寫入 <script> 等內容後在本機執行（XSS）。
 // 換成外觀相近的全形字（例：EC<2.5 → EC＜2.5），資料仍可閱讀。
@@ -1405,6 +1406,8 @@ function applySnapshot(d){
   if(Array.isArray(d.contracts))saveC(d.contracts);
   if(d.idxOverride&&typeof d.idxOverride==="object")saveIdxOv(d.idxOverride);
   if(Array.isArray(d.favMarkets))saveFav(d.favMarkets);
+  if(Array.isArray(d.weather))saveWeather(d.weather);
+  if(Array.isArray(d.mktPrices))saveMkt(d.mktPrices);
   applyIdxOverride();
 }
 // 寬鬆解析 Firebase 設定（接受 JSON 或 JS 物件字面值）
@@ -1448,7 +1451,7 @@ async function cloudPull(){const s=loadSync();const db=await fbDb();
 // 雲端資料要蓋掉本機前，若兩者不同就把本機現況另存一份，可在工具頁還原
 function backupBeforeOverwrite(incoming){try{
   const cur=snapshot();if(!cur.plots.length&&!cur.contracts.length)return;
-  const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets});
+  const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets,weather:incoming.weather||cur.weather,mktPrices:incoming.mktPrices||cur.mktPrices});
   if(JSON.stringify(cur)===JSON.stringify(inc))return;
   localStorage.setItem("farm-sync-backup",JSON.stringify({at:Date.now(),data:cur}));
 }catch(_){}}
@@ -7128,7 +7131,7 @@ function renderTools(){
   };
   // 備份：下載 JSON
   v.querySelector("#bk-exp").onclick=()=>{
-    const data={version:2,exported:fmtD(today()),plots:load(),contracts:loadC()};
+    const data=Object.assign({version:3,exported:fmtD(today())},snapshot());
     const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
     const url=URL.createObjectURL(blob);const a=document.createElement("a");
     a.href=url;a.download="農務小幫手備份_"+fmtD(today())+".json";a.click();
@@ -7162,9 +7165,9 @@ function renderTools(){
         const plots=data.plots||data; // 支援舊版直接存陣列
         if(!Array.isArray(plots))throw new Error("格式不符");
         if(!confirm("將以備份檔覆蓋現有所有田區資料（共"+plots.length+"筆田區），確定還原？"))return;
-        save(plots);
-        if(Array.isArray(data.contracts))saveC(data.contracts);
-        v.querySelector("#bk-res").innerHTML='<div class="info">✓ 還原成功，已載入 '+plots.length+' 個田區'+(data.contracts?'、'+data.contracts.length+' 筆契約':'')+'。</div>';
+        if(Array.isArray(data))save(data);else applySnapshot(data);
+        const extra=[data.contracts?data.contracts.length+' 筆契約':'',data.weather?data.weather.length+' 天天氣紀錄':'',data.mktPrices?data.mktPrices.length+' 筆行情紀錄':''].filter(Boolean).join('、');
+        v.querySelector("#bk-res").innerHTML='<div class="info">✓ 還原成功，已載入 '+plots.length+' 個田區'+(extra?'、'+extra:'')+'。</div>';
       }catch(err){v.querySelector("#bk-res").innerHTML='<div class="info" style="color:var(--warn)">檔案格式錯誤：'+err.message+'</div>';}
     };
     reader.readAsText(file);
