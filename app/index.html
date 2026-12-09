@@ -1107,6 +1107,7 @@ header h1{font-size:1.28rem;margin:0;letter-spacing:0;}
 .tm-back{display:inline-flex;align-items:center;gap:4px;border:none;background:none;color:var(--accent);font:inherit;font-weight:700;font-size:.95rem;padding:4px 0 10px;cursor:pointer;}
 .tm-ver{text-align:center;font-size:.7rem;color:var(--done);margin:8px 0 4px;}
 .tool-sec[hidden]{display:none!important;}
+.modal-bg{z-index:100;}
 
 /* 田區分頁內的折疊卡：統一外框、間距與標題列（狀態由卡內徽章表達，不再用不同框色） */
 .seg-pane > div:has(> [class$="-hd"]){border:1px solid var(--line)!important;border-radius:14px!important;padding:0!important;background:var(--card)!important;box-shadow:none!important;margin:0 0 8px!important;overflow:hidden;}
@@ -1508,6 +1509,22 @@ function phiBlockOn(rec,dateStr){
 }
 const PHI_STYLE={danger:"background:var(--warn-bg);color:var(--warn)",warn:"background:var(--grow-bg);color:var(--grow)",ok:"background:var(--accent-soft);color:var(--accent-d)"};
 // AI 建議用藥時的檢查卡：目前禁採狀態、採收時程、AI 提到的病蟲害可用藥與安全期
+// AI 沒把握，或判斷是難處理／會蔓延的病害 → 建議找專家確診，不要只憑 AI 就下手
+const SERIOUS_KW=["病毒","青枯","晚疫","疫病","萎凋","潰瘍","根腐","嵌紋","捲葉"];
+function aiReferralHtml(g){
+  const txt=[g.狀態,g.病害風險,(g.問題||[]).join(" ")].filter(Boolean).join(" ");
+  const low=/低/.test(String(g.信心||""));const kw=SERIOUS_KW.find(k=>txt.includes(k));const hit=kw?[kw]:null;
+  if(!low&&!hit)return "";
+  const why=low&&hit?"AI 對這次判斷沒有把握，而且提到「"+hit[0]+"」這類需要確診的病害":low?"AI 對這次判斷沒有把握":"AI 提到「"+hit[0]+"」，這類病害容易蔓延或無藥可治，處理方式差很多";
+  return '<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:var(--warn-bg);color:var(--warn);font-size:.83rem;line-height:1.6">'+
+    '<b>🩺 建議先找專家確診</b><br>'+escH(why)+'。用藥或拔株前，建議先確認：'+
+    '<ol style="margin:4px 0 4px 18px;padding:0;color:var(--ink)">'+
+    '<li>把這次的照片給南投縣的<b>台中區農業改良場</b>、農會或植物醫師看</li>'+
+    '<li>需要的話，帶<b>整株或有病徵的枝葉</b>（裝袋、當天送）去診斷</li>'+
+    '<li>確診前先把可疑植株做記號，<b>工具與手套分開</b>，避免傳到別株</li></ol>'+
+    '<a href="https://www.tdais.gov.tw" target="_blank" rel="noopener" style="font-weight:700;color:var(--warn)">🔗 台中區農業改良場網站 →</a>'+
+    '<div style="font-size:.75rem;color:var(--ink-soft);margin-top:4px">確診後記得到「📒 診斷紀錄」補填結果。</div></div>';
+}
 function aiSprayCheckHtml(rec,g){
   const txt=[g.狀態,g.病害風險,(g.問題||[]).join(" "),g.處置&&g.處置.用藥].filter(Boolean).join(" ");
   const pests=_pestForCrop(rec.crop);
@@ -6114,6 +6131,7 @@ function aiModal(){
         (g.採收建議?'<div style="font-size:.82rem;color:var(--harv);margin-bottom:6px;padding:6px 8px;background:var(--harv-bg);border-radius:6px">🧺 '+g.採收建議+'</div>':'')+
         (g.資料缺口&&g.資料缺口.length?'<div style="font-size:.8rem;color:var(--ink-soft);margin-bottom:4px">補充資料：'+g.資料缺口.join("、")+'</div>':'')+
         (g.追蹤?'<div style="font-size:.8rem;color:var(--ink-soft)">追蹤：'+g.追蹤+'</div>':'')+
+        aiReferralHtml(g)+
         (g.處置&&g.處置.用藥&&g.處置.用藥.trim()!=="無"&&!/暫不|不需|無需|維持/.test(g.處置.用藥)?aiSprayCheckHtml(r,g):'')+
         '<div class="foot" style="text-align:left">AI 判斷僅供參考，用藥前務必查植保系統登記藥並守安全採收期。</div>'+savedNote+
         '<button class="btn" id="ai-apply" style="margin-top:6px">套用為今日動態調整並存紀錄</button></div>';
