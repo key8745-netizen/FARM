@@ -1108,6 +1108,7 @@ header h1{font-size:1.28rem;margin:0;letter-spacing:0;}
 .tm-ver{text-align:center;font-size:.7rem;color:var(--done);margin:8px 0 4px;}
 .tool-sec[hidden]{display:none!important;}
 .modal-bg{z-index:100;}
+.sale-btn{border:1px solid var(--accent);background:none;color:var(--accent);border-radius:8px;font-size:.72rem;font-weight:700;padding:2px 7px;margin-left:4px;cursor:pointer;}
 
 /* 田區分頁內的折疊卡：統一外框、間距與標題列（狀態由卡內徽章表達，不再用不同框色） */
 .seg-pane > div:has(> [class$="-hd"]){border:1px solid var(--line)!important;border-radius:14px!important;padding:0!important;background:var(--card)!important;box-shadow:none!important;margin:0 0 8px!important;overflow:hidden;}
@@ -5185,6 +5186,54 @@ const PRICE_REF={
   "高麗菜":  {g1:20, g2:12,g3:6, note:"批發行情"},
   "敏豆":    {g1:40, g2:25,g3:10,note:"產地參考行情"},
 };
+/* ---------- 實際收益：採收時記錄售價與通路 ---------- */
+const SALE_CHANNELS=["契作","拍賣市場（果菜市場）","農會共同運銷","盤商／販運商","直銷・宅配・市集","自用／未售"];
+function saleFieldsHtml(rc,open){
+  return '<details class="sale-box"'+(open?' open':'')+' style="margin-top:10px"><summary style="cursor:pointer;font-weight:700;font-size:.86rem;padding:4px 0">💵 售價與通路（拍賣結算後再補也可以）</summary>'+
+    '<div class="row2"><div><label class="f">賣到哪</label><select class="t" id="m-ch"><option value="">請選擇</option>'+SALE_CHANNELS.map(c=>'<option'+(c===rc.channel?' selected':'')+'>'+c+'</option>').join("")+'</select></div>'+
+    '<div><label class="f">實收金額（元）</label><input class="t" id="m-rev" type="number" min="0" step="1" placeholder="扣手續費、運費後" value="'+(+rc.revenue>0?+rc.revenue:"")+'"></div></div>'+
+    '<div class="note" style="margin:6px 0 0">填「實際拿到的錢」，App 會算出每公斤賣多少、哪個通路對你最好。</div></details>';
+}
+// 補填某筆採收的售價（oi = 在 records 裡的原始位置）
+function saleModal(oi){
+  const p=load();const rc=p[CUR]&&p[CUR].records[oi];if(!rc||rc.type!=="harv")return;const mr=document.getElementById("modal-root");
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>💵 補填售價</h3><p class="note">'+escH(p[CUR].plot)+'｜'+escH(rc.date)+' 採收 '+escH(rc.qty)+' kg</p>'+saleFieldsHtml(rc,true)+
+    '<div id="m-ppk" style="font-size:.85rem;margin:8px 0;font-weight:700"></div><button class="btn" id="m-save">儲存</button><button class="btn sec" id="m-cancel">取消</button></div></div>';
+  const upd=()=>{const rv=+document.getElementById("m-rev").value;document.getElementById("m-ppk").textContent=rv>0&&+rc.qty>0?"＝ 每公斤 "+Math.round(rv/+rc.qty)+" 元":"";};
+  document.getElementById("m-rev").oninput=upd;upd();
+  document.getElementById("m-cancel").onclick=()=>mr.innerHTML="";
+  document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
+  document.getElementById("m-save").onclick=()=>{const q=load();const x=q[CUR].records[oi];
+    const ch=document.getElementById("m-ch").value,rv=+document.getElementById("m-rev").value;
+    if(ch)x.channel=ch;else delete x.channel;if(rv>0)x.revenue=rv;else delete x.revenue;save(q);mr.innerHTML="";renderPlots();};
+}
+function actualRevenue(r){
+  const hs=(r.records||[]).filter(x=>x.type==="harv"&&+x.qty>0);
+  const sold=hs.filter(x=>+x.revenue>0);
+  const kg=hs.reduce((a,x)=>a+(+x.qty),0),soldKg=sold.reduce((a,x)=>a+(+x.qty),0),rev=sold.reduce((a,x)=>a+(+x.revenue),0);
+  const cost=(r.records||[]).filter(x=>x.type==="cost").reduce((a,x)=>a+(+x.amount||0),0);
+  const byCh={};sold.forEach(x=>{const k=x.channel||"未填通路";const o=byCh[k]=byCh[k]||{kg:0,rev:0,n:0};o.kg+=+x.qty;o.rev+=+x.revenue;o.n++;});
+  return {kg,soldKg,rev,cost,unpricedKg:kg-soldKg,unpricedN:hs.length-sold.length,byCh};
+}
+function renderActualRevenue(r){
+  const a=actualRevenue(r);if(!a.kg)return "";
+  const f=n=>Math.round(n).toLocaleString();
+  let h='<div class="card rev-card"><h3 style="margin:0 0 8px;font-size:1rem">💵 實際收益</h3>';
+  if(!a.soldKg){return h+'<div style="font-size:.85rem">已採收 '+f(a.kg)+' kg，還沒有填售價。<br>到「紀錄」分頁，在採收紀錄按「💵 補售價」，就能看到每公斤實際賣多少、哪個通路最好。</div></div>';}
+  h+='<div class="kpis" style="grid-template-columns:repeat(3,1fr);margin-bottom:8px">'+
+    '<div class="kpi"><b style="font-size:1.35rem">'+f(a.rev)+'</b><small>實收（元）</small></div>'+
+    '<div class="kpi"><b style="font-size:1.35rem">'+Math.round(a.rev/a.soldKg)+'</b><small>平均 元/kg</small></div>'+
+    (a.cost?'<div class="kpi'+(a.rev-a.cost<0?' warn':'')+'"><b style="font-size:1.35rem">'+f(a.rev-a.cost)+'</b><small>毛利（扣已記成本）</small></div>':'<div class="kpi"><b style="font-size:1.35rem">'+f(a.soldKg)+'</b><small>已售 kg</small></div>')+'</div>';
+  const chs=Object.entries(a.byCh).sort((x,y)=>y[1].rev/y[1].kg-x[1].rev/x[1].kg);
+  if(chs.length){
+    h+='<div style="font-size:.82rem;font-weight:700;margin:4px 0">各通路實際單價</div>'+chs.map(([k,o],i)=>
+      '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:.84rem"><span>'+(i===0&&chs.length>1?'🏆 ':'')+escH(k)+' <span style="color:var(--ink-soft)">'+f(o.kg)+' kg</span></span><b>'+Math.round(o.rev/o.kg)+' 元/kg</b></div>').join("")+
+      (chs.length>1?'<div class="note" style="margin:6px 0 0">各通路收的等級不一定相同，平均單價僅供比較參考。</div>':'');
+  }
+  if(a.unpricedN)h+='<div style="margin-top:8px;font-size:.8rem;color:var(--grow)">還有 '+a.unpricedN+' 筆採收（'+f(a.unpricedKg)+' kg）沒填售價，補上後數字會更準。</div>';
+  if(!a.cost)h+='<div class="note" style="margin:6px 0 0">用「快速登錄 → 💰 成本」記下肥料、農藥、人工等支出，就能算出毛利。</div>';
+  return h+'</div>';
+}
 function renderProfitCard(r){
   const harvRecs=(r.records||[]).filter(x=>x.type==="harv"&&(+x.qty||0)>0);
   const costRecs=(r.records||[]).filter(x=>x.type==="cost"&&(+x.amount||0)>0);
@@ -5598,9 +5647,11 @@ function renderPlots(){
     return '<label class="task"><input type="checkbox" data-k="'+k+'"'+(ck?" checked":"")+'><span>'+t+'</span></label>';}).join("");
   let soon=(o.soon&&o.soon.length)?'<div class="soon"><b>未來7天：</b>'+o.soon.join("；")+'</div>':"";
   // 紀錄歷史
-  let recs=(r.records||[]).slice().sort((a,b)=>b.date<a.date?-1:1).map((rc,ri)=>{
+  // 注意：排序後要用「原始位置」刪除／編輯，不然會動到別筆紀錄
+  let recs=(r.records||[]).map((rc,oi)=>({rc,oi})).sort((a,b)=>b.rc.date<a.rc.date?-1:1).map(({rc,oi})=>{const ri=oi;
     const meta=RTYPES[rc.type]||{t:rc.type,c:"obs"};
     let extra=rc.type==="ecph"?("EC "+(rc.ec||"?")+" / pH "+(rc.ph||"?")):rc.type==="harv"?(rc.qty+" kg"+((rc.g1!=null&&(rc.g2||rc.g3))?"（特"+rc.g1+"/優"+rc.g2+"/次"+rc.g3+"）":"")):rc.type==="spray"?((rc.target?"防"+rc.target+"：":"")+rc.note+(rc.dose?" "+rc.dose:"")+(rc.phi?"（安全期"+rc.phi+"天）":"")):rc.type==="ipm"?((["粉蝨"+rc.wf,"薊馬"+rc.th,"葉蟎"+rc.sm,"蚜蟲"+rc.ap].filter(s=>!/0$/.test(s)).join("・")||"無蟲")+(rc.note?" ｜ "+rc.note:"")):rc.type==="cost"?((rc.category?rc.category+"：":"")+"NT$"+(+rc.amount||0).toLocaleString()+(rc.note?" ｜ "+rc.note:"")):rc.note||"";
+    if(rc.type==="harv")extra+=(+rc.revenue>0?' · '+escH(rc.channel||"未填通路")+' NT$'+Math.round(+rc.revenue).toLocaleString()+(+rc.qty>0?'（'+Math.round(+rc.revenue/+rc.qty)+' 元/kg）':''):' <button class="sale-btn" data-sale="'+ri+'">💵 補售價</button>');
     return '<div class="rec"><span class="rd">'+md(parseD(rc.date))+'</span><span class="rt"><span class="rtag '+meta.c+'">'+meta.t+'</span>'+extra+'</span><button class="del" data-r="'+ri+'">刪</button></div>';}).join("");
   let ecHist=(r.records||[]).filter(x=>x.type==="ecph"&&x.ec).slice(-12);
   const[,ecTarget]=ecStage(c,age);
@@ -5736,6 +5787,7 @@ function renderPlots(){
       '<button id="dlog-btn" style="grid-column:1/-1"><span class="qi">📒</span>診斷紀錄 <span id="dlog-badge" style="color:var(--warn);font-weight:700"></span></button></div></div>'+
     ecChart+
     harvChart+
+    renderActualRevenue(r)+
     renderProfitCard(r)+
     '<div class="card"><h3 style="margin:0 0 6px;font-size:1rem">紀錄歷史 <span style="color:var(--ink-soft);font-weight:400;font-size:.8rem">('+((r.records||[]).length)+' 筆)</span></h3>'+(recs||'<div class="empty" style="padding:16px">尚無紀錄，用上方按鈕登錄。</div>')+'</div>'+
     '<button class="btn sec" id="delp">刪除此田區</button>';
@@ -5745,7 +5797,8 @@ function renderPlots(){
   v.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>b.dataset.log==="ai"?aiModal():logModal(b.dataset.log));
   v.querySelector("#dlog-btn").onclick=()=>diagListModal();
   diagPendingCount(r).then(n=>{const el=v.querySelector("#dlog-badge");if(el&&n)el.textContent="（"+n+" 筆待補確診）";});
-  v.querySelectorAll(".del[data-r]").forEach(b=>b.onclick=()=>{const p=load();p[CUR].records.splice(+b.dataset.r,1);save(p);renderPlots();});
+  v.querySelectorAll(".del[data-r]").forEach(b=>b.onclick=()=>{if(!confirm("刪除這筆紀錄？"))return;const p=load();p[CUR].records.splice(+b.dataset.r,1);save(p);renderPlots();});
+  v.querySelectorAll(".sale-btn[data-sale]").forEach(b=>b.onclick=()=>saleModal(+b.dataset.sale));
 }
 
 /* ---------- 登錄 modal ---------- */
@@ -5768,7 +5821,7 @@ function logModal(type){
     '<div class="row2"><div><label class="f">特級 (kg)</label><input class="t" id="m-g1" type="number" step="0.1" placeholder="0"></div>'+
     '<div><label class="f">優級 (kg)</label><input class="t" id="m-g2" type="number" step="0.1" placeholder="0"></div></div>'+
     '<label class="f">次級／處理果 (kg)</label><input class="t" id="m-g3" type="number" step="0.1" placeholder="0">'+
-    '<div class="info" style="margin-top:8px">合計：<b id="m-gtot">0</b> kg</div>';
+    '<div class="info" style="margin-top:8px">合計：<b id="m-gtot">0</b> kg</div>'+saleFieldsHtml({},false);
   }
   else if(type==="fert"){
     const crop=load()[CUR]?load()[CUR].crop:"";
@@ -5903,7 +5956,8 @@ function logModal(type){
       if(b&&!confirm("⛔ 這天還在安全採收期內（要到 "+md(b.end)+" 才能採）。\n\n提早採收的產品可能農藥殘留超標，不能出貨。\n仍要登錄這筆採收嗎？"))return;}
     const p=load();const rec={type,date:document.getElementById("m-date").value};
     if(type==="ecph"){rec.ec=document.getElementById("m-ec").value;rec.ph=document.getElementById("m-ph").value;}
-    else if(type==="harv"){rec.g1=+document.getElementById("m-g1").value||0;rec.g2=+document.getElementById("m-g2").value||0;rec.g3=+document.getElementById("m-g3").value||0;rec.qty=Math.round((rec.g1+rec.g2+rec.g3)*10)/10;}
+    else if(type==="harv"){rec.g1=+document.getElementById("m-g1").value||0;rec.g2=+document.getElementById("m-g2").value||0;rec.g3=+document.getElementById("m-g3").value||0;rec.qty=Math.round((rec.g1+rec.g2+rec.g3)*10)/10;
+      const ch=document.getElementById("m-ch").value,rv=+document.getElementById("m-rev").value;if(ch)rec.channel=ch;if(rv>0)rec.revenue=rv;}
     else if(type==="spray"){rec.note=document.getElementById("m-note").value;rec.phi=document.getElementById("m-phi").value;rec.target=document.getElementById("m-target").value;rec.dose=document.getElementById("m-dose").value;}
     else if(type==="ipm"){rec.wf=document.getElementById("m-wf").value||"0";rec.th=document.getElementById("m-th").value||"0";rec.sm=document.getElementById("m-sm").value||"0";rec.ap=document.getElementById("m-ap").value||"0";rec.note=document.getElementById("m-note").value;}
     else if(type==="cost"){rec.category=document.getElementById("m-cat").value;rec.amount=document.getElementById("m-amount").value;rec.note=document.getElementById("m-note").value;}
@@ -8420,7 +8474,7 @@ function _plotCardTab(el){
   const ttl=(el.querySelector("h3,h4")||el).textContent.trim().replace(/\s+/g," ");const cls=el.className||"";
   if(el.id==="delp"||/^紀錄歷史/.test(ttl))return "log";
   if(/^(今日待辦|快速登錄紀錄)/.test(ttl)||/health-alerts|act-strip|week-plan-card/.test(cls)||/^📊\s*農場健康總覽|農場健康總覽/.test(ttl.slice(0,12)))return "today";
-  if(/hp-card|hsc-card|hm-card|gpk-card|phg-card|profit-card/.test(cls)||/採收時機|通路|收益|輪作|下輪|採收安全|採後|採收期進行中/.test(ttl.slice(0,20)))return "harv";
+  if(/rev-card|hp-card|hsc-card|hm-card|gpk-card|phg-card|profit-card/.test(cls)||/採收時機|通路|收益|輪作|下輪|採收安全|採後|採收期進行中/.test(ttl.slice(0,20)))return "harv";
   if(el.querySelector("svg")&&/EC|pH/.test(ttl.slice(0,30)))return "log";
   return "guide";
 }
@@ -8441,6 +8495,7 @@ function plotDetailTabs(){
   const rank=el=>{const t=(el.querySelector("h3,h4")||el).textContent.trim();return /^今日待辦/.test(t)?0:/^快速登錄/.test(t)?1:/health-alerts/.test(el.className)?2:3;};
   today.sort((a,b)=>rank(a)-rank(b)).forEach(el=>panes.today.appendChild(el));
   rest.forEach(el=>{const k=_plotCardTab(el);if(k!=="today")panes[k].appendChild(el);});
+  const rc=panes.harv.querySelector(".rev-card");if(rc)panes.harv.insertBefore(rc,panes.harv.firstChild);
   let st={};try{st=JSON.parse(sessionStorage.getItem("farm-plot-tab")||"{}");}catch(_){}
   const show=(k,scroll)=>{seg.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.tab===k));
     Object.entries(panes).forEach(([pk,p])=>{p.hidden=pk!==k;});
