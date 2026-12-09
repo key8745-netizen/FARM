@@ -1107,6 +1107,11 @@ header h1{font-size:1.28rem;margin:0;letter-spacing:0;}
 .tm-back{display:inline-flex;align-items:center;gap:4px;border:none;background:none;color:var(--accent);font:inherit;font-weight:700;font-size:.95rem;padding:4px 0 10px;cursor:pointer;}
 .tm-ver{text-align:center;font-size:.7rem;color:var(--done);margin:8px 0 4px;}
 .tool-sec[hidden]{display:none!important;}
+
+/* 田區分頁內的折疊卡：統一外框、間距與標題列（狀態由卡內徽章表達，不再用不同框色） */
+.seg-pane > div:has(> [class$="-hd"]){border:1px solid var(--line)!important;border-radius:14px!important;padding:0!important;background:var(--card)!important;box-shadow:none!important;margin:0 0 8px!important;overflow:hidden;}
+.seg-pane > div > [class$="-hd"]{padding:12px 14px!important;flex-wrap:wrap;row-gap:4px;}
+.seg-pane > div > [class$="-hd"] > :nth-child(2){flex:1 1 auto;white-space:nowrap;}
 </style>
 
 </head>
