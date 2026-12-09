@@ -1416,6 +1416,57 @@ function stageOf(rec){const c=CROPS[rec.crop];const age=Math.round((today()-pars
 function phiLock(rec){// 用藥安全採收期鎖定
   let latest=null;(rec.records||[]).forEach(r=>{if(r.type==="spray"&&r.phi){const end=addD(parseD(r.date),+r.phi);if(!latest||end>latest)latest=end;}});
   if(latest&&latest>today())return latest;return null;}
+/* ---------- 用藥安全把關（安全採收期 PHI × 這塊田的採收時程） ---------- */
+const PESTICIDE_SYS_URL="https://pesticide.baphiq.gov.tw";
+const _dDays=(a,b)=>Math.round((b-a)/DAY);
+// 評估「某天噴這支藥」對這塊田採收的影響
+function phiAdvice(rec,sprayDateStr,phiDays){
+  const c=CROPS[rec.crop];phiDays=+phiDays;if(!c||!(phiDays>0)||!sprayDateStr)return null;
+  const spray=parseD(sprayDateStr),safe=addD(spray,phiDays);
+  const hs=addD(parseD(rec.date),c.grow),he=addD(hs,c.dur);
+  let lv,msg;
+  if(spray>=hs&&spray<=he){lv="danger";msg="⛔ 這塊田<b>正在採收期</b>！噴藥後到 <b>"+md(safe)+"</b> 前（"+phiDays+" 天）都不能採收，這段期間成熟的果實可能過熟、損失。<br>建議：<b>先把成熟、快成熟的果實採完再噴</b>，或改用安全期較短的藥。";}
+  else if(spray<hs&&safe>hs){lv="warn";msg="⚠️ 預計 <b>"+md(hs)+"</b> 開始採收，但安全期到 <b>"+md(safe)+"</b>，開採後頭 <b>"+_dDays(hs,safe)+" 天</b>不能採。";}
+  else if(spray>he){lv="ok";msg="本季預計採收期已結束（"+md(he)+"），安全期到 "+md(safe)+"。";}
+  else{lv="ok";msg="✅ 安全期 <b>"+md(safe)+"</b> 結束，比預計開採（"+md(hs)+"）早 "+_dDays(safe,hs)+" 天，不影響採收。";}
+  const lock=phiLock(rec);if(lock&&lock>safe)msg+="<br>（先前用藥的禁採期到 "+md(lock)+"，以較晚的為準）";
+  return {lv,msg,safe,harvStart:hs,harvEnd:he};
+}
+const _cropKey=crop=>String(crop||"").replace(/牛|玉女/,"").trim();
+const _pestForCrop=crop=>PESTDB.filter(p=>!crop||p.crop.includes(_cropKey(crop))||p.crop==="番茄/彩椒");
+// 同一防治對象、安全期較短的替代藥（App 內示範清單）
+function lowerPhiAlternatives(crop,target,phiDays){
+  return _pestForCrop(crop).filter(p=>p.target===target&&+p.phi<+phiDays).sort((a,b)=>a.phi-b.phi);
+}
+// 某天能不能採收：回傳仍在安全期內、最晚解除的那筆噴藥（噴藥當天視為「先採後噴」不擋）
+function phiBlockOn(rec,dateStr){
+  if(!dateStr)return null;const d=parseD(dateStr);let hit=null;
+  (rec.records||[]).forEach(r=>{if(r.type==="spray"&&+r.phi>0&&r.date){const st=parseD(r.date),e=addD(st,+r.phi);
+    if(st<d&&d<e&&(!hit||e>hit.end))hit={rec:r,end:e};}});
+  return hit;
+}
+const PHI_STYLE={danger:"background:var(--warn-bg);color:var(--warn)",warn:"background:var(--grow-bg);color:var(--grow)",ok:"background:var(--accent-soft);color:var(--accent-d)"};
+// AI 建議用藥時的檢查卡：目前禁採狀態、採收時程、AI 提到的病蟲害可用藥與安全期
+function aiSprayCheckHtml(rec,g){
+  const txt=[g.狀態,g.病害風險,(g.問題||[]).join(" "),g.處置&&g.處置.用藥].filter(Boolean).join(" ");
+  const pests=_pestForCrop(rec.crop);
+  const targets=[...new Set(pests.map(p=>p.target))].filter(t=>t.split(/[（）()]/).filter(Boolean).some(k=>txt.includes(k)));
+  const now=fmtD(today());const c=CROPS[rec.crop];const lock=phiLock(rec);
+  const hs=c?addD(parseD(rec.date),c.grow):null,he=hs?addD(hs,c.dur):null,t=today();
+  let st=hs?(t>=hs&&t<=he?"這塊田<b>正在採收期</b>，任何用藥都會讓接下來幾天不能採收。":t<hs?"距預計開採（"+md(hs)+"）還有 "+_dDays(t,hs)+" 天。":"本季採收期已結束。"):"";
+  if(lock)st+="<br>⛔ 目前已在禁採期，到 <b>"+md(lock)+"</b> 才能採。";
+  let h='<div style="margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:10px;font-size:.82rem;line-height:1.6">'+
+    '<b>💊 用藥前檢查</b><div style="margin:4px 0">'+st+'</div>';
+  if(targets.length){
+    h+='<div style="margin-top:4px">AI 提到的病蟲害，App 內參考藥劑（若<b>今天</b>噴）：</div>';
+    targets.forEach(tg=>{h+='<div style="margin-top:6px"><b>'+escH(tg)+'</b></div>'+
+      pests.filter(p=>p.target===tg).sort((a,b)=>a.phi-b.phi).map(p=>{const a=phiAdvice(rec,now,p.phi);const lv=a?a.lv:"ok";
+        return '<div style="'+PHI_STYLE[lv]+';border-radius:6px;padding:3px 8px;margin-top:3px">'+(lv==="ok"?"✅":lv==="warn"?"⚠️":"⛔")+' '+escH(p.name)+'｜安全期 <b>'+p.phi+' 天</b>（到 '+md(addD(t,p.phi))+'）</div>';}).join("");});
+  }else{h+='<div style="color:var(--ink-soft)">AI 提到的病蟲害不在 App 的參考藥劑清單內，請直接查植保資訊系統。</div>';}
+  h+='<div style="margin-top:8px;color:var(--ink-soft);font-size:.76rem">App 內藥劑清單僅供參考，<b>實際能不能用、怎麼稀釋、安全期幾天，以植保資訊系統登記為準</b>（同一藥劑在不同作物的安全期可能不同）。</div>'+
+    '<a href="'+PESTICIDE_SYS_URL+'" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;font-weight:700;color:var(--accent)">🔗 查植保資訊系統合法登記藥劑 →</a></div>';
+  return h;
+}
 function harvestTotal(rec){return (rec.records||[]).filter(r=>r.type==="harv").reduce((a,r)=>a+(+r.qty||0),0);}
 function harvestGrades(rec){const g={g1:0,g2:0,g3:0};(rec.records||[]).filter(r=>r.type==="harv").forEach(r=>{g.g1+=+r.g1||0;g.g2+=+r.g2||0;g.g3+=+r.g3||0;});return{g1:Math.round(g.g1*10)/10,g2:Math.round(g.g2*10)/10,g3:Math.round(g.g3*10)/10};}
 /* 動態任務（每日回報產生，存 localStorage 依日期+田區） */
@@ -5620,7 +5671,7 @@ function logModal(type){
   }
   else if(type==="harv"){
     const harCrop=load()[CUR]?load()[CUR].crop:"";
-    fields+=renderHarvestGuide(harCrop)+
+    fields+='<div id="harv-phi"></div>'+renderHarvestGuide(harCrop)+
     '<p style="font-size:.8rem;color:var(--ink-soft);margin:4px 0 8px">分級記錄，方便對應契作規格與計價。若不分級，全填在特級即可。</p>'+
     '<div class="row2"><div><label class="f">特級 (kg)</label><input class="t" id="m-g1" type="number" step="0.1" placeholder="0"></div>'+
     '<div><label class="f">優級 (kg)</label><input class="t" id="m-g2" type="number" step="0.1" placeholder="0"></div></div>'+
@@ -5653,8 +5704,9 @@ function logModal(type){
     '<label class="f">防治對象（病蟲害）</label><input class="t" id="m-target" placeholder="例如 粉蝨">'+
     '<label class="f">藥劑名稱（含許可證字號佳）</label><input class="t" id="m-note" placeholder="例如 賽速安 25%水分散性粒劑">'+
     '<div class="row2"><div><label class="f">稀釋倍數</label><input class="t" id="m-dose" placeholder="如 2000倍"></div>'+
-    '<div><label class="f">安全採收期(天)</label><input class="t" id="m-phi" type="number" placeholder="如 7">'+
-    '<div id="phi-preview" style="display:none;font-size:.78rem;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:6px 10px;margin-top:5px;font-weight:700"></div></div></div>'+
+    '<div><label class="f">安全採收期(天)</label><input class="t" id="m-phi" type="number" placeholder="如 7"></div></div>'+
+    '<div id="phi-preview" style="display:none"></div>'+
+    '<a href="'+PESTICIDE_SYS_URL+'" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;font-size:.78rem;color:var(--accent);font-weight:700">🔗 查植保資訊系統：這支藥在這個作物的登記與安全期 →</a>'+
     '<div style="font-size:.75rem;color:var(--ink-soft);margin-top:6px">⚠️ 使用前請核對植保資訊系統登記（輪替不同作用機制延緩抗藥性）</div>';
   }
   else if(type==="ipm")fields+=
@@ -5692,6 +5744,12 @@ function logModal(type){
   document.getElementById("m-cancel").onclick=()=>mr.innerHTML="";
   document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
   if(type==="harv"){
+    const hpEl=document.getElementById("harv-phi");
+    const updPhi=()=>{const rc=load()[CUR];const ds=document.getElementById("m-date").value;const b=rc&&phiBlockOn(rc,ds);
+      const sameDay=rc&&(rc.records||[]).some(r=>r.type==="spray"&&+r.phi>0&&r.date===ds);
+      hpEl.innerHTML=b?'<div style="'+PHI_STYLE.danger+';border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:.84rem;font-weight:700">⛔ 這天還在安全採收期內！<br><span style="font-weight:400">'+escH(b.rec.date)+' 噴了「'+escH(b.rec.note||"藥劑")+'」（安全期 '+escH(b.rec.phi)+' 天），要到 <b>'+md(b.end)+'</b> 才能採。提早採收的產品可能農藥殘留超標。</span></div>'
+        :sameDay?'<div style="'+PHI_STYLE.warn+';border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:.82rem">⚠️ 這天有噴藥紀錄，請確認這批是<b>噴藥前</b>採的。</div>':"";};
+    document.getElementById("m-date").addEventListener("change",updPhi);updPhi();
     const upd=()=>{const s=["m-g1","m-g2","m-g3"].reduce((a,id)=>a+(+document.getElementById(id).value||0),0);document.getElementById("m-gtot").textContent=Math.round(s*10)/10;};
     ["m-g1","m-g2","m-g3"].forEach(id=>document.getElementById(id).oninput=upd);
   }
@@ -5722,12 +5780,18 @@ function logModal(type){
       const days=+document.getElementById("m-phi").value;
       const dateStr=document.getElementById("m-date").value;
       const pv=document.getElementById("phi-preview");if(!pv)return;
-      if(days>0&&dateStr){
-        const earliest=addD(parseD(dateStr),days);
-        pv.innerHTML='⏰ 施藥後 '+days+' 天安全採收期 → 最早 <b>'+md(earliest)+'</b> 才可採';
-        pv.style.display='';
-      }else{pv.style.display='none';}
+      const rc=load()[CUR];const a=rc&&phiAdvice(rc,dateStr,days);
+      if(!a){pv.style.display='none';return;}
+      let h='⏰ 施藥後 '+days+' 天 → 最早 <b>'+md(a.safe)+'</b> 才可採<br><span style="font-weight:400">'+a.msg+'</span>';
+      const tg=document.getElementById("m-target").value.trim();
+      const alts=a.lv!=="ok"&&tg?lowerPhiAlternatives(rc.crop,tg,days):[];
+      if(alts.length)h+='<div style="font-weight:400;margin-top:6px">同樣防治「'+escH(tg)+'」、安全期較短：</div>'+alts.map(p=>'<button type="button" class="phi-alt" data-v="'+escH(p.target+'|'+p.name+'|'+p.dose+'|'+p.phi)+'" style="display:block;width:100%;text-align:left;margin-top:4px;padding:5px 8px;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit;font-size:.78rem;cursor:pointer">改用 '+escH(p.name)+'（'+p.phi+' 天，到 '+md(addD(parseD(dateStr),p.phi))+'）</button>').join("");
+      pv.innerHTML=h;pv.style.cssText="font-size:.78rem;border-radius:8px;padding:8px 10px;margin-top:5px;font-weight:700;"+PHI_STYLE[a.lv];
+      pv.querySelectorAll(".phi-alt").forEach(b=>b.onclick=()=>{const[t,name,dose,phi]=b.dataset.v.split("|");
+        document.getElementById("m-target").value=t;document.getElementById("m-note").value=name;document.getElementById("m-dose").value=dose;document.getElementById("m-phi").value=phi;
+        document.getElementById("m-quick").value="";updatePhiPreview();});
     }
+    document.getElementById("m-target").oninput=updatePhiPreview;
     document.getElementById("m-phi").oninput=updatePhiPreview;
     document.getElementById("m-date").onchange=updatePhiPreview;
   }
@@ -5740,6 +5804,11 @@ function logModal(type){
     });
   }
   document.getElementById("m-save").onclick=()=>{
+    const rc0=load()[CUR];const ds0=document.getElementById("m-date").value;
+    if(type==="spray"&&rc0){const a=phiAdvice(rc0,ds0,document.getElementById("m-phi").value);
+      if(a&&a.lv==="danger"&&!confirm("這塊田正在採收期，噴藥後到 "+md(a.safe)+" 前都不能採收。\n\n成熟的果實都先採了嗎？確定要登錄這次用藥？"))return;}
+    if(type==="harv"&&rc0){const b=phiBlockOn(rc0,ds0);
+      if(b&&!confirm("⛔ 這天還在安全採收期內（要到 "+md(b.end)+" 才能採）。\n\n提早採收的產品可能農藥殘留超標，不能出貨。\n仍要登錄這筆採收嗎？"))return;}
     const p=load();const rec={type,date:document.getElementById("m-date").value};
     if(type==="ecph"){rec.ec=document.getElementById("m-ec").value;rec.ph=document.getElementById("m-ph").value;}
     else if(type==="harv"){rec.g1=+document.getElementById("m-g1").value||0;rec.g2=+document.getElementById("m-g2").value||0;rec.g3=+document.getElementById("m-g3").value||0;rec.qty=Math.round((rec.g1+rec.g2+rec.g3)*10)/10;}
@@ -5973,6 +6042,7 @@ function aiModal(){
         (g.採收建議?'<div style="font-size:.82rem;color:var(--harv);margin-bottom:6px;padding:6px 8px;background:var(--harv-bg);border-radius:6px">🧺 '+g.採收建議+'</div>':'')+
         (g.資料缺口&&g.資料缺口.length?'<div style="font-size:.8rem;color:var(--ink-soft);margin-bottom:4px">補充資料：'+g.資料缺口.join("、")+'</div>':'')+
         (g.追蹤?'<div style="font-size:.8rem;color:var(--ink-soft)">追蹤：'+g.追蹤+'</div>':'')+
+        (g.處置&&g.處置.用藥&&g.處置.用藥.trim()!=="無"&&!/暫不|不需|無需|維持/.test(g.處置.用藥)?aiSprayCheckHtml(r,g):'')+
         '<div class="foot" style="text-align:left">AI 判斷僅供參考，用藥前務必查植保系統登記藥並守安全採收期。</div>'+savedNote+
         '<button class="btn" id="ai-apply" style="margin-top:6px">套用為今日動態調整並存紀錄</button></div>';
       const ap=document.getElementById("ai-apply");if(ap)ap.onclick=()=>{
