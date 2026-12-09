@@ -1050,6 +1050,56 @@ nav button.on{color:var(--accent);}
 .stress-trigger{font-size:.71rem;color:var(--ink-soft);margin-bottom:9px;}
 .stress-row{display:flex;gap:7px;margin-bottom:6px;font-size:.74rem;line-height:1.6;}
 .stress-lbl{font-weight:800;color:var(--ink);flex:none;min-width:44px;}
+
+/* ===== UI 精簡（2026-12） ===== */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--hdr:#1E6B3A;}}
+:root[data-theme="dark"]{--hdr:#1E6B3A;}
+/* 頂端：細長、固定的標題列，取代大塊綠色標題 */
+header{background:var(--hdr,var(--accent));position:sticky;top:0;z-index:40;margin:-14px -14px 14px;border-radius:0 0 16px 16px;padding:calc(10px + env(safe-area-inset-top)) 16px 11px;align-items:center;box-shadow:0 2px 10px rgba(0,0,0,.10);}
+header .eyebrow{display:none;}
+header h1{font-size:1.28rem;margin:0;letter-spacing:0;}
+.hd-date{font-size:.8rem;line-height:1.3;}
+.dup-title{display:none!important;}
+.dup-title+.note{margin-top:0;}
+/* 今日必做：可打勾、說明點開才顯示 */
+.daily-hd{font-size:.95rem;color:var(--ink);align-items:center;gap:8px;}
+.daily-urg{font-size:.68rem;font-weight:800;color:var(--warn);background:var(--warn-bg);padding:2px 8px;border-radius:20px;margin-left:6px;}
+.daily-count{margin-left:auto;font-size:.72rem;font-weight:600;color:var(--ink-soft);}
+.daily-row{align-items:center;cursor:pointer;padding:10px 0;}
+.daily-chk{flex:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--line);background:var(--card);color:#fff;font-weight:900;font-size:.85rem;line-height:1;cursor:pointer;padding:0;}
+.daily-row.is-done .daily-chk{background:var(--accent);border-color:var(--accent);}
+.daily-row.is-done .daily-task{color:var(--done);text-decoration:line-through;font-weight:500;}
+.daily-row.is-done .daily-plot{color:var(--done);}
+.daily-task{font-size:.9rem;}
+.daily-task .daily-badge{vertical-align:2px;margin-left:4px;}
+.daily-plot{text-transform:none;letter-spacing:0;font-size:.72rem;font-weight:600;margin:2px 0 0;}
+.daily-detail{display:none;font-size:.76rem;}
+.daily-row.open .daily-detail{display:block;}
+.daily-more{flex:none;color:var(--ink-soft);font-size:1.2rem;transition:transform .15s;}
+.daily-row.open .daily-more{transform:rotate(90deg);}
+.daily-soon{margin-top:8px;font-size:.78rem;}
+.daily-soon summary{cursor:pointer;font-weight:700;color:var(--ink-soft);padding:4px 0;}
+.daily-soon-row{padding:4px 0;border-bottom:1px solid var(--line);line-height:1.45;}
+/* 分頁列（田區詳情） */
+.seg{display:flex;gap:4px;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:4px;margin:4px 0 12px;position:sticky;top:var(--hdr-h,52px);z-index:30;}
+.seg button{flex:1;border:none;background:transparent;color:var(--ink-soft);font:inherit;font-size:.82rem;font-weight:700;padding:8px 2px;border-radius:9px;cursor:pointer;}
+.seg button.on{background:var(--card);color:var(--accent);box-shadow:0 1px 3px rgba(0,0,0,.10);}
+.seg-pane[hidden]{display:none!important;}
+/* 工具頁：分類選單 */
+.tm-group{margin:0 0 16px;}
+.tm-gh{font-size:.74rem;font-weight:800;color:var(--ink-soft);margin:0 4px 6px;letter-spacing:.04em;}
+.tm-list{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;}
+.tm-row{display:flex;align-items:center;gap:12px;width:100%;padding:12px 14px;border:none;border-bottom:1px solid var(--line);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
+.tm-row:last-child{border-bottom:none;}
+.tm-row:active{background:var(--card2);}
+.tm-ic{flex:none;width:34px;height:34px;border-radius:10px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-size:1.05rem;}
+.tm-tx{flex:1;min-width:0;}
+.tm-t{font-size:.92rem;font-weight:700;}
+.tm-d{font-size:.74rem;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tm-row::after{content:"›";color:var(--ink-soft);font-size:1.3rem;flex:none;}
+.tm-back{display:inline-flex;align-items:center;gap:4px;border:none;background:none;color:var(--accent);font:inherit;font-weight:700;font-size:.95rem;padding:4px 0 10px;cursor:pointer;}
+.tm-ver{text-align:center;font-size:.7rem;color:var(--done);margin:8px 0 4px;}
+.tool-sec[hidden]{display:none!important;}
 </style>
 
 </head>
@@ -4503,35 +4553,46 @@ function renderLocalDailyTasks(plots){
   });
   if(!items.length)return'';
   const order={sched:0,harv:1,daily:2,info:3};
-  items.sort((a,b)=>(order[a.priority]||9)-(order[b.priority]||9));
-  const urgCnt=items.filter(x=>x.priority==='sched'||x.priority==='harv').length;
   const multi=plots.filter(r=>{const o=tasksFor(r);return!o.done;}).length>1;
-  const rows=items.map(item=>{
-    const cls=(item.priority==='sched'||item.priority==='harv')?' urgent':'';
-    const badge=item.priority==='sched'?'<span class="daily-badge urgent">排程</span>'
-      :item.priority==='harv'?'<span class="daily-badge urgent">採收</span>'
-      :item.priority==='info'?'<span class="daily-badge today">準備</span>'
-      :'<span class="daily-badge today">每日</span>';
-    return'<div class="daily-row">'+
-      '<div class="daily-icon">'+item.icon+'</div>'+
+  // 同一件每日工作合併成一行（例：抄錄 EC/pH · A棟、B棟），不再每塊田重複一次
+  const merged=[];const byKey={};
+  items.forEach(it=>{const k=it.priority==='daily'?it.icon+'|'+it.task.replace(/（[^）]*）/g,''):it.plot+'|'+it.task;
+    if(byKey[k]){if(!byKey[k].plots.includes(it.plot))byKey[k].plots.push(it.plot);return;}
+    byKey[k]=Object.assign({},it,{plots:[it.plot],key:k,task:it.priority==='daily'?it.task.replace(/（[^）]*）/g,''):it.task});merged.push(byKey[k]);});
+  const dk=dailyDoneKey();const doneSet=dailyDoneGet();
+  merged.forEach(m=>{m.done=doneSet.includes(m.key);});
+  merged.sort((a,b)=>(a.done-b.done)||((order[a.priority]??9)-(order[b.priority]??9)));
+  const urgCnt=merged.filter(x=>!x.done&&(x.priority==='sched'||x.priority==='harv')).length;
+  const doneCnt=merged.filter(x=>x.done).length;
+  const rows=merged.map(item=>{
+    const urgent=item.priority==='sched'||item.priority==='harv';
+    const tag=item.priority==='sched'?'排程':item.priority==='harv'?'採收':item.priority==='info'?'準備':'';
+    return'<div class="daily-row'+(item.done?' is-done':'')+'" data-k="'+escH(item.key)+'">'+
+      '<button class="daily-chk" aria-label="完成" data-k="'+escH(item.key)+'">'+(item.done?'✓':'')+'</button>'+
       '<div class="daily-body">'+
-      (multi?'<div class="daily-plot">'+item.plot+'</div>':'')+
-      '<div class="daily-task'+cls+'">'+item.task+'</div>'+
+      '<div class="daily-task'+(urgent&&!item.done?' urgent':'')+'">'+item.icon+' '+escH(item.task)+(tag?' <span class="daily-badge '+(urgent?'urgent':'today')+'">'+tag+'</span>':'')+'</div>'+
+      (multi?'<div class="daily-plot">'+escH(item.plots.join('、'))+'</div>':'')+
       (item.detail?'<div class="daily-detail">'+item.detail+'</div>':'')+
-      '</div>'+badge+'</div>';
+      '</div>'+(item.detail?'<span class="daily-more">›</span>':'')+'</div>';
   }).join('');
   let soonRows='';
-  plots.forEach(r=>{const o=tasksFor(r);if(o.done||o.pre)return;(o.soon||[]).forEach(t=>{soonRows+='<div style="font-size:.73rem;color:var(--ink);padding:3px 0;border-bottom:1px solid var(--line);line-height:1.4">'+
-    (multi?'<b style="color:var(--ink-soft)">'+r.plot+'</b>　':'')+t+'</div>';});});
-  const upHtml=soonRows?'<div style="margin-top:9px;padding:8px 10px;background:var(--card2);border-radius:9px">'+
-    '<div style="font-size:.7rem;font-weight:700;color:var(--ink-soft);margin-bottom:5px">📅 7 天內即將</div>'+soonRows+'</div>':'';
-  const hd=urgCnt
-    ?'今日必做 <span style="font-size:.65rem;color:var(--warn);font-weight:700">★ '+urgCnt+' 項重要排程</span>'
-    :'今日必做';
-  return'<div class="daily-card">'+
-    '<div class="daily-hd">🎯 '+hd+'<span style="font-size:.6rem;font-weight:400;color:var(--done)">本機計算・不需網路</span></div>'+
-    rows+upHtml+'</div>';
+  plots.forEach(r=>{const o=tasksFor(r);if(o.done||o.pre)return;(o.soon||[]).forEach(t=>{soonRows+='<div class="daily-soon-row">'+
+    (multi?'<b>'+escH(r.plot)+'</b>　':'')+t+'</div>';});});
+  const upHtml=soonRows?'<details class="daily-soon"><summary>接下來 7 天</summary>'+soonRows+'</details>':'';
+  const hd='今日必做'+(urgCnt?'<span class="daily-urg">'+urgCnt+' 項要優先</span>':'')+
+    '<span class="daily-count">'+doneCnt+'/'+merged.length+' 完成</span>';
+  return'<div class="daily-card"><div class="daily-hd">'+hd+'</div>'+rows+upHtml+'</div>';
 }
+// 今日必做的打勾狀態（每天一份，舊的自動清掉）
+const dailyDoneKey=()=>'farm-done-'+fmtD(today());
+function dailyDoneGet(){try{return JSON.parse(localStorage.getItem(dailyDoneKey())||'[]');}catch(_){return[];}}
+function dailyDoneToggle(k){const a=dailyDoneGet();const i=a.indexOf(k);if(i<0)a.push(k);else a.splice(i,1);
+  try{Object.keys(localStorage).forEach(x=>{if(x.startsWith('farm-done-')&&x!==dailyDoneKey())localStorage.removeItem(x);});localStorage.setItem(dailyDoneKey(),JSON.stringify(a));}catch(_){}}
+document.addEventListener('click',e=>{
+  const chk=e.target.closest('.daily-chk');
+  if(chk){e.stopPropagation();dailyDoneToggle(chk.dataset.k);const c=chk.closest('.daily-card');if(c&&c.closest('#view-dash'))renderDash();return;}
+  const row=e.target.closest('.daily-row');if(row&&row.querySelector('.daily-detail'))row.classList.toggle('open');
+});
 
 /* ---------- 總覽 ---------- */
 function renderDash(){
@@ -8164,7 +8225,7 @@ function go(v){
   const T={dash:"經營總覽",plots:"我的田區",contract:"契作管理",diag:"診斷",tools:"工具",cal:"農事行事曆"};document.getElementById("title").textContent=T[v];
   if(v==="dash")renderDash();if(v==="plots")renderPlots();if(v==="contract")renderContract();if(v==="diag")renderDiag();if(v==="tools")renderTools();if(v==="cal")renderCal();
 }
-document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{if(b.dataset.v==="plots")CUR=null;go(b.dataset.v);});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{if(b.dataset.v==="plots")CUR=null;if(b.dataset.v==="tools")try{sessionStorage.removeItem("farm-tool");}catch(_){}go(b.dataset.v);window.scrollTo(0,0);});
 // 套用已校正的真實月價指數（若有）覆蓋示範值
 applyIdxOverride();
 /* ---------- 帳號安全（Google Auth + PIN） ---------- */
@@ -8275,8 +8336,93 @@ async function googleSignOut(){
     if(!sessionStorage.getItem(_SESS_KEY))_showLockScreen();
   }
 })();
+/* ---------- 版面整理：工具頁選單、田區分頁、隱藏重複標題 ---------- */
+const _VIEW_TITLE={"view-dash":"經營總覽","view-plots":"我的田區","view-contract":"契作管理","view-diag":"診斷","view-tools":"工具","view-cal":"農事行事曆"};
+const _stripIcon=t=>String(t||"").replace(/^[^\p{L}\p{N}]+/u,"").trim();
+function markDupTitle(id){const v=document.getElementById(id);if(!v)return;const h=v.querySelector(":scope > h2");
+  if(h&&_stripIcon(h.textContent)===_VIEW_TITLE[id])h.classList.add("dup-title");}
+// 工具頁：原本 25 個工具全部疊在一頁（約 12 個螢幕），改成分類選單，一次只開一個
+const TOOL_GROUPS=[["🔒","資料與帳號",/帳號|診斷紀錄|備份|同步/],["💹","市場與銷售",/市場|行情|產銷履歷/],["🧮","計算機",/計算|試算/],["📅","規劃",/規劃|行事曆|連續採收|作業時程|氣候記錄/],["📖","手冊與速查",/./]];
+const TOOL_ORDER=["計算機","規劃","市場與銷售","手冊與速查","資料與帳號"];
+function toolsMenuify(){
+  const v=document.getElementById("view-tools");if(!v||v.querySelector(".tool-menu"))return;
+  const secs=[];let cur=null;
+  [...v.children].forEach(el=>{if(el.tagName==="H2"){cur={h:el,els:[el]};secs.push(cur);}else if(cur)cur.els.push(el);});
+  if(secs.length<3)return;
+  const groups={};
+  secs.forEach((sc,i)=>{
+    const wrap=document.createElement("section");wrap.className="tool-sec";wrap.hidden=true;
+    v.insertBefore(wrap,sc.h);sc.els.forEach(e=>wrap.appendChild(e));
+    const raw=sc.h.textContent.trim();const m=raw.match(/^([^\p{L}\p{N}\s]+)\s*/u);const title=_stripIcon(raw);
+    const note=wrap.querySelector(":scope > .note");const desc=note?note.textContent.trim():"";
+    const g=TOOL_GROUPS.find(x=>x[2].test(title));wrap.dataset.title=title;
+    (groups[g[1]]=groups[g[1]]||[]).push({title,desc,icon:m?m[1]:g[0]});
+    const back=document.createElement("button");back.className="tm-back";back.textContent="‹ 所有工具";back.onclick=()=>toolOpen(null);
+    wrap.insertBefore(back,wrap.firstChild);
+  });
+  const menu=document.createElement("div");menu.className="tool-menu";
+  menu.innerHTML=TOOL_ORDER.filter(g=>groups[g]).map(g=>'<div class="tm-group"><div class="tm-gh">'+g+'</div><div class="tm-list">'+
+    groups[g].map(t=>'<button class="tm-row" data-t="'+escH(t.title)+'"><span class="tm-ic">'+t.icon+'</span><span class="tm-tx"><div class="tm-t">'+escH(t.title)+'</div>'+(t.desc?'<div class="tm-d">'+escH(t.desc)+'</div>':'')+'</span></button>').join("")+
+    '</div></div>').join("")+'<div class="tm-ver">農務小幫手 '+escH(typeof APP_VERSION!=="undefined"?APP_VERSION:"")+'</div>';
+  menu.querySelectorAll(".tm-row").forEach(b=>b.onclick=()=>toolOpen(b.dataset.t));
+  v.insertBefore(menu,v.firstChild);
+  let last=null;try{last=sessionStorage.getItem("farm-tool");}catch(_){}
+  toolOpen(last&&v.querySelector('.tool-sec[data-title="'+CSS.escape(last)+'"]')?last:null,true);
+}
+function toolOpen(title,keepScroll){
+  const v=document.getElementById("view-tools");if(!v)return;
+  const menu=v.querySelector(".tool-menu");if(menu)menu.hidden=!!title;
+  v.querySelectorAll(".tool-sec").forEach(s=>{s.hidden=s.dataset.title!==title;});
+  try{title?sessionStorage.setItem("farm-tool",title):sessionStorage.removeItem("farm-tool");}catch(_){}
+  if(!keepScroll)window.scrollTo(0,0);
+}
+// 田區詳情：原本約 35 張卡片直排（6 個多螢幕），最常用的「今日待辦／快速登錄」在最底。
+// 改成「今天／照顧指南／採收銷售／紀錄」分頁，預設今天，常用功能放最上面。
+const PLOT_TABS=[["today","今天"],["guide","照顧指南"],["harv","採收銷售"],["log","紀錄"]];
+function _plotCardTab(el){
+  const ttl=(el.querySelector("h3,h4")||el).textContent.trim().replace(/\s+/g," ");const cls=el.className||"";
+  if(el.id==="delp"||/^紀錄歷史/.test(ttl))return "log";
+  if(/^(今日待辦|快速登錄紀錄)/.test(ttl)||/health-alerts|act-strip|week-plan-card/.test(cls)||/^📊\s*農場健康總覽|農場健康總覽/.test(ttl.slice(0,12)))return "today";
+  if(/hp-card|hsc-card|hm-card|gpk-card|phg-card|profit-card/.test(cls)||/採收時機|通路|收益|輪作|下輪|採收安全|採後|採收期進行中/.test(ttl.slice(0,20)))return "harv";
+  if(el.querySelector("svg")&&/EC|pH/.test(ttl.slice(0,30)))return "log";
+  return "guide";
+}
+function plotDetailTabs(){
+  const v=document.getElementById("view-plots");if(CUR==null||!v||v.querySelector(".seg"))return;
+  const kids=[...v.children];const bi=kids.findIndex(k=>k.classList.contains("back"));const head=kids[bi+1];
+  if(bi<0||!head||!head.classList.contains("card")||kids.length<8)return;
+  const rest=kids.slice(bi+2);const panes={};
+  // 內容重複的卡片只留一張（兩張包裝指引、兩張收益估算數字還不一致）
+  const hpProfit=rest.some(x=>x.classList.contains("hp-card")&&/本季收益估算/.test(x.textContent.slice(0,40)));
+  const hasPhg=rest.some(x=>x.classList.contains("phg-card"));
+  rest.forEach(el=>{if((el.classList.contains("gpk-card")&&hasPhg)||(el.classList.contains("profit-card")&&hpProfit))el.style.display="none";});
+  const seg=document.createElement("div");seg.className="seg";
+  seg.innerHTML=PLOT_TABS.map(([k,n])=>'<button data-tab="'+k+'">'+n+'</button>').join("");
+  head.after(seg);let anchor=seg;
+  PLOT_TABS.forEach(([k])=>{const p=document.createElement("div");p.className="seg-pane";p.dataset.tab=k;anchor.after(p);anchor=p;panes[k]=p;});
+  const today=rest.filter(el=>_plotCardTab(el)==="today");
+  const rank=el=>{const t=(el.querySelector("h3,h4")||el).textContent.trim();return /^今日待辦/.test(t)?0:/^快速登錄/.test(t)?1:/health-alerts/.test(el.className)?2:3;};
+  today.sort((a,b)=>rank(a)-rank(b)).forEach(el=>panes.today.appendChild(el));
+  rest.forEach(el=>{const k=_plotCardTab(el);if(k!=="today")panes[k].appendChild(el);});
+  let st={};try{st=JSON.parse(sessionStorage.getItem("farm-plot-tab")||"{}");}catch(_){}
+  const show=(k,scroll)=>{seg.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.tab===k));
+    Object.entries(panes).forEach(([pk,p])=>{p.hidden=pk!==k;});
+    try{sessionStorage.setItem("farm-plot-tab",JSON.stringify({cur:CUR,tab:k}));}catch(_){}
+    if(scroll){const y=head.getBoundingClientRect().bottom+window.scrollY-parseInt(getComputedStyle(document.documentElement).getPropertyValue("--hdr-h")||"52");if(window.scrollY>y)window.scrollTo(0,y);}};
+  seg.querySelectorAll("button").forEach(b=>b.onclick=()=>show(b.dataset.tab,true));
+  show(st.cur===CUR&&panes[st.tab]?st.tab:"today",false);
+}
+// 每次重繪各頁後套用版面整理（包含頁面內部自己呼叫的重繪）
+["renderDash","renderPlots","renderContract","renderDiag","renderTools","renderCal"].forEach(n=>{
+  const f=window[n];if(typeof f!=="function")return;
+  window[n]=function(){const r=f.apply(this,arguments);
+    try{const id={renderDash:"view-dash",renderPlots:"view-plots",renderContract:"view-contract",renderDiag:"view-diag",renderTools:"view-tools",renderCal:"view-cal"}[n];
+      markDupTitle(id);if(n==="renderTools")toolsMenuify();if(n==="renderPlots")plotDetailTabs();}catch(e){console.error(e);}
+    return r;};
+});
 const APP_VERSION="OMO-v3 · 0722";
-const t=today();document.getElementById("hd-date").innerHTML=fmtD(t)+"<br>星期"+["日","一","二","三","四","五","六"][t.getDay()]+'<br><span style="color:#fff;font-weight:700;opacity:.95">'+APP_VERSION+'</span>';
+const t=today();document.getElementById("hd-date").textContent=md(t)+"（"+"日一二三四五六"[t.getDay()]+"）";
+(function(){const hd=document.querySelector("header");const set=()=>document.documentElement.style.setProperty("--hdr-h",(hd?hd.offsetHeight:52)+"px");set();window.addEventListener("resize",set);})();
 renderDash();
 // 啟動時：若開了自動同步，先從雲端拉取最新，再重繪
 startupPull();
