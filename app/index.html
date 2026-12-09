@@ -1403,14 +1403,23 @@ function sanitizeDeep(x){
   if(x&&typeof x==='object'){const o={};Object.keys(x).forEach(k=>{o[sanitizeDeep(k)]=sanitizeDeep(x[k]);});return o;}
   return x;
 }
+// 天氣、行情紀錄的 date / id 會被放進 onclick 屬性，而 &#39; 這類字元參照在屬性裡會被還原成引號，
+// sanitizeDeep 擋不住 → 外部來源只收格式正確的欄位
+const _isDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s);
+const _numOrNull=v=>v===null||v===undefined||v===""||!isFinite(+v)?null:+v;
+const cleanWeather=a=>a.filter(x=>x&&_isDate(x.date)&&_numOrNull(x.tmax)!=null&&_numOrNull(x.tmin)!=null)
+  .map(x=>({date:x.date,tmax:+x.tmax,tmin:+x.tmin,rh:_numOrNull(x.rh),rain:_numOrNull(x.rain)||0}));
+const cleanMkt=a=>a.filter(x=>x&&_isDate(x.date)&&typeof x.crop==="string").map((x,i)=>{
+  const o={id:/^[\w-]{1,40}$/.test(x.id)?x.id:"mkt-imp-"+i,date:x.date,crop:x.crop,ch:typeof x.ch==="string"?x.ch:""};
+  ["g1","g2","g3"].forEach(k=>{const n=_numOrNull(x[k]);if(n)o[k]=n;});return o;});
 function applySnapshot(d){
   d=sanitizeDeep(d||{});
   if(Array.isArray(d.plots))save(d.plots);
   if(Array.isArray(d.contracts))saveC(d.contracts);
   if(d.idxOverride&&typeof d.idxOverride==="object")saveIdxOv(d.idxOverride);
   if(Array.isArray(d.favMarkets))saveFav(d.favMarkets);
-  if(Array.isArray(d.weather))saveWeather(d.weather);
-  if(Array.isArray(d.mktPrices))saveMkt(d.mktPrices);
+  if(Array.isArray(d.weather))saveWeather(cleanWeather(d.weather));
+  if(Array.isArray(d.mktPrices))saveMkt(cleanMkt(d.mktPrices));
   if(Array.isArray(d.archive))saveArch(d.archive);
   applyIdxOverride();
 }
@@ -5191,6 +5200,9 @@ const PRICE_REF={
 };
 /* ---------- 實際收益：採收時記錄售價與通路 ---------- */
 const SALE_CHANNELS=["契作","拍賣市場（果菜市場）","農會共同運銷","盤商／販運商","直銷・宅配・市集","自用／未售"];
+const SELF_USE="自用／未售";
+// 已結算 = 填了實收，或標記自用／未售（沒有收入，但不用再補）
+const saleSettled=x=>+x.revenue>0||x.channel===SELF_USE;
 function saleFieldsHtml(rc,open){
   return '<details class="sale-box"'+(open?' open':'')+' style="margin-top:10px"><summary style="cursor:pointer;font-weight:700;font-size:.86rem;padding:4px 0">💵 售價與通路（拍賣結算後再補也可以）</summary>'+
     '<div class="row2"><div><label class="f">賣到哪</label><select class="t" id="m-ch"><option value="">請選擇</option>'+SALE_CHANNELS.map(c=>'<option'+(c===rc.channel?' selected':'')+'>'+c+'</option>').join("")+'</select></div>'+
@@ -5200,7 +5212,7 @@ function saleFieldsHtml(rc,open){
 // 補填某筆採收的售價（oi = 在 records 裡的原始位置）
 function saleModal(oi){
   const p=load();const rc=p[CUR]&&p[CUR].records[oi];if(!rc||rc.type!=="harv")return;const mr=document.getElementById("modal-root");
-  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>💵 補填售價</h3><p class="note">'+escH(p[CUR].plot)+'｜'+escH(rc.date)+' 採收 '+escH(rc.qty)+' kg</p>'+saleFieldsHtml(rc,true)+
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>💵 '+(saleSettled(rc)?'修改':'補填')+'售價</h3><p class="note">'+escH(p[CUR].plot)+'｜'+escH(rc.date)+' 採收 '+escH(rc.qty)+' kg</p>'+saleFieldsHtml(rc,true)+
     '<div id="m-ppk" style="font-size:.85rem;margin:8px 0;font-weight:700"></div><button class="btn" id="m-save">儲存</button><button class="btn sec" id="m-cancel">取消</button></div></div>';
   const upd=()=>{const rv=+document.getElementById("m-rev").value;document.getElementById("m-ppk").textContent=rv>0&&+rc.qty>0?"＝ 每公斤 "+Math.round(rv/+rc.qty)+" 元":"";};
   document.getElementById("m-rev").oninput=upd;upd();
@@ -5212,11 +5224,12 @@ function saleModal(oi){
 }
 function actualRevenue(r){
   const hs=(r.records||[]).filter(x=>x.type==="harv"&&+x.qty>0);
-  const sold=hs.filter(x=>+x.revenue>0);
+  const sold=hs.filter(x=>+x.revenue>0),settled=hs.filter(saleSettled);
   const kg=hs.reduce((a,x)=>a+(+x.qty),0),soldKg=sold.reduce((a,x)=>a+(+x.qty),0),rev=sold.reduce((a,x)=>a+(+x.revenue),0);
+  const settledKg=settled.reduce((a,x)=>a+(+x.qty),0);
   const cost=(r.records||[]).filter(x=>x.type==="cost").reduce((a,x)=>a+(+x.amount||0),0);
   const byCh={};sold.forEach(x=>{const k=x.channel||"未填通路";const o=byCh[k]=byCh[k]||{kg:0,rev:0,n:0};o.kg+=+x.qty;o.rev+=+x.revenue;o.n++;});
-  return {kg,soldKg,rev,cost,unpricedKg:kg-soldKg,unpricedN:hs.length-sold.length,byCh};
+  return {kg,soldKg,rev,cost,unpricedKg:kg-settledKg,unpricedN:hs.length-settled.length,byCh};
 }
 function renderActualRevenue(r){
   const a=actualRevenue(r);if(!a.kg)return "";
@@ -5293,14 +5306,16 @@ function endSeasonModal(){
   const he=c?addD(addD(parseD(r.date),c.grow),c.dur):null;const early=he&&today()<he;
   mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>🏁 '+escH(r.plot)+' 本季成績單</h3>'+seasonReportHtml(rp)+
     (early?'<div class="info" style="margin-top:10px;color:var(--warn)">預計採收期到 '+md(he)+'，還沒結束。確定要提早結束這一季嗎？</div>':'')+
-    '<p class="note" style="margin-top:10px">封存後，這季的所有紀錄會移到田區頁下方的「📚 過去的季別」，可以和下一季比較。這塊田就能開始新的一季。</p>'+
+    '<p class="note" style="margin-top:10px">封存後，這季的所有紀錄會移到田區頁下方的「📚 過去的季別」。接著會幫你帶入同名田區，選好下一季的作物與定植日就能開始，各季會並排比較。</p>'+
     '<button class="btn" id="es-ok">封存並結束這一季</button><button class="btn sec" id="es-x">先不要</button></div></div>';
   document.getElementById("es-x").onclick=()=>mr.innerHTML="";
   document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
   document.getElementById("es-ok").onclick=()=>{
     const p=load();const cur=p[CUR];if(!cur)return;
     const a=loadArch();a.push({id:"s"+Date.now(),archivedAt:fmtD(today()),report:seasonReport(cur),plot:cur});
-    if(saveArch(a)===false)return;p.splice(CUR,1);save(p);mr.innerHTML="";CUR=null;renderPlots();window.scrollTo(0,0);
+    if(saveArch(a)===false)return;p.splice(CUR,1);save(p);mr.innerHTML="";CUR=null;renderPlots();
+    const np=document.getElementById("np"),nn=document.getElementById("nn");
+    if(np){np.value=cur.plot;if(nn&&cur.plants)nn.value=cur.plants;np.scrollIntoView({block:"center"});}else window.scrollTo(0,0);
   };
 }
 function archiveListHtml(){
@@ -5363,6 +5378,7 @@ function renderProfitCard(r){
   const harvRecs=(r.records||[]).filter(x=>x.type==="harv"&&(+x.qty||0)>0);
   const costRecs=(r.records||[]).filter(x=>x.type==="cost"&&(+x.amount||0)>0);
   if(!harvRecs.length&&!costRecs.length)return'';
+  {const a=actualRevenue(r);if(a.soldKg&&!a.unpricedN)return'';}   // 都有實際售價 → 看「實際收益」卡
   const g=harvestGrades(r);const totH=Math.round(harvestTotal(r)*10)/10;
   const totC=Math.round(costRecs.reduce((a,x)=>a+(+x.amount||0),0));
   const pr=PRICE_REF[r.crop]||{g1:50,g2:30,g3:10,note:"估計"};
@@ -5777,7 +5793,8 @@ function renderPlots(){
   let recs=(r.records||[]).map((rc,oi)=>({rc,oi})).sort((a,b)=>b.rc.date<a.rc.date?-1:1).map(({rc,oi})=>{const ri=oi;
     const meta=RTYPES[rc.type]||{t:rc.type,c:"obs"};
     let extra=rc.type==="ecph"?("EC "+(rc.ec||"?")+" / pH "+(rc.ph||"?")):rc.type==="harv"?(rc.qty+" kg"+((rc.g1!=null&&(rc.g2||rc.g3))?"（特"+rc.g1+"/優"+rc.g2+"/次"+rc.g3+"）":"")):rc.type==="spray"?((rc.target?"防"+rc.target+"：":"")+rc.note+(rc.dose?" "+rc.dose:"")+(rc.phi?"（安全期"+rc.phi+"天）":"")):rc.type==="ipm"?((["粉蝨"+rc.wf,"薊馬"+rc.th,"葉蟎"+rc.sm,"蚜蟲"+rc.ap].filter(s=>!/0$/.test(s)).join("・")||"無蟲")+(rc.note?" ｜ "+rc.note:"")):rc.type==="cost"?((rc.category?rc.category+"：":"")+"NT$"+(+rc.amount||0).toLocaleString()+(rc.note?" ｜ "+rc.note:"")):rc.note||"";
-    if(rc.type==="harv")extra+=(+rc.revenue>0?' · '+escH(rc.channel||"未填通路")+' NT$'+Math.round(+rc.revenue).toLocaleString()+(+rc.qty>0?'（'+Math.round(+rc.revenue/+rc.qty)+' 元/kg）':''):' <button class="sale-btn" data-sale="'+ri+'">💵 補售價</button>');
+    if(rc.type==="harv")extra+=(+rc.revenue>0?' · '+escH(rc.channel||"未填通路")+' NT$'+Math.round(+rc.revenue).toLocaleString()+(+rc.qty>0?'（'+Math.round(+rc.revenue/+rc.qty)+' 元/kg）':''):rc.channel===SELF_USE?' · '+SELF_USE:'')+
+      ' <button class="sale-btn" data-sale="'+ri+'">'+(saleSettled(rc)?'改':'💵 補售價')+'</button>';
     return '<div class="rec"><span class="rd">'+md(parseD(rc.date))+'</span><span class="rt"><span class="rtag '+meta.c+'">'+meta.t+'</span>'+extra+'</span><button class="del" data-r="'+ri+'">刪</button></div>';}).join("");
   let ecHist=(r.records||[]).filter(x=>x.type==="ecph"&&x.ec).slice(-12);
   const[,ecTarget]=ecStage(c,age);
@@ -5843,11 +5860,12 @@ function renderPlots(){
       '<div class="chart">'+hbars+'</div></div>';
   }
 
+  const gfc=gddForecast(r);
   v.innerHTML='<button class="back" id="bk">‹ 返回</button>'+
     '<div class="card"><div class="card-top"><h3>'+r.plot+'　<span class="crop">'+r.crop+'</span></h3><span class="stage '+cls+'">'+st+'</span></div>'+
     '<div class="sub">定植 '+r.date+'　·　'+(r.plants||"?")+' 株　·　'+c.科+'</div>'+
     '<div class="prog"><i class="'+(age>=c.grow?'h':'g')+'" style="width:'+Math.max(age<0?0:Math.round(age/(c.grow+c.dur)*100),2)+'%"></i></div>'+
-    '<div class="prog-l"><span>第 '+Math.max(age,0)+' 天</span><span>'+(age>=c.grow?"採收期":"距採收 "+(c.grow-age)+" 天")+'</span></div>'+
+    '<div class="prog-l"><span>第 '+Math.max(age,0)+' 天</span><span>'+(age>=c.grow?"採收期":"距採收 "+(c.grow-age)+" 天"+(gfc&&gfc.status==="ok"&&gfc.diff?"・積熱估 "+md(gfc.pred):""))+'</span></div>'+
     (phi?(()=>{const dl=Math.ceil((phi-today())/DAY);return'<div style="background:var(--warn-bg);border:1.5px solid var(--warn);border-radius:11px;padding:8px 12px;margin:8px 0 4px;display:flex;align-items:center;gap:10px">'+
       '<span style="font-size:1.6rem;flex:none">🚫</span>'+
       '<div><div style="font-size:.88rem;font-weight:800;color:var(--warn)">禁止採收 · 還剩 <b>'+dl+' 天</b></div>'+
@@ -7349,7 +7367,7 @@ function renderTools(){
         if(!Array.isArray(plots))throw new Error("格式不符");
         if(!confirm("將以備份檔覆蓋現有所有田區資料（共"+plots.length+"筆田區），確定還原？"))return;
         if(Array.isArray(data))save(data);else applySnapshot(data);
-        const extra=[data.contracts?data.contracts.length+' 筆契約':'',data.weather?data.weather.length+' 天天氣紀錄':'',data.mktPrices?data.mktPrices.length+' 筆行情紀錄':''].filter(Boolean).join('、');
+        const extra=[data.contracts?data.contracts.length+' 筆契約':'',data.weather?data.weather.length+' 天天氣紀錄':'',data.mktPrices?data.mktPrices.length+' 筆行情紀錄':'',data.archive?data.archive.length+' 季歷史':''].filter(Boolean).join('、');
         v.querySelector("#bk-res").innerHTML='<div class="info">✓ 還原成功，已載入 '+plots.length+' 個田區'+(extra?'、'+extra:'')+'。</div>';
       }catch(err){v.querySelector("#bk-res").innerHTML='<div class="info" style="color:var(--warn)">檔案格式錯誤：'+err.message+'</div>';}
     };
