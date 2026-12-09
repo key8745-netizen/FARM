@@ -1385,12 +1385,14 @@ const loadSync=()=>{try{return JSON.parse(localStorage.getItem("farm-sync")||"{}
 const saveSync=s=>lsSet("farm-sync",JSON.stringify(s));
 const loadMkt=()=>{try{return JSON.parse(localStorage.getItem('farm-mktprice')||'[]');}catch(e){return[];}};
 const saveMkt=a=>lsSet('farm-mktprice',JSON.stringify(a));
+const loadArch=()=>{try{return JSON.parse(localStorage.getItem('farm-archive-v1')||'[]');}catch(e){return[];}};
+const saveArch=a=>lsSet('farm-archive-v1',JSON.stringify(a));
 const loadWeather=()=>{try{return JSON.parse(localStorage.getItem('farm-weather')||'[]');}catch(e){return[];}};
 const saveWeather=a=>lsSet('farm-weather',JSON.stringify(a));
 const CROP_GDD_BASE={'牛番茄':10,'玉女番茄':10,'彩椒':10,'高山草莓':7,'高麗菜':5,'敏豆':10,'小黃瓜':10,'茄子':12,'甜玉米':10,'栗子南瓜':10,'百香果':15,'茭白筍':15};
 // 收集/寫回本機全部資料
 // 雲端同步與備份涵蓋的全部資料（天氣紀錄、每日行情紀錄原本漏掉，換手機會消失）
-const snapshot=()=>({plots:load(),contracts:loadC(),idxOverride:loadIdxOv(),favMarkets:loadFav(),weather:loadWeather(),mktPrices:loadMkt()});
+const snapshot=()=>({plots:load(),contracts:loadC(),idxOverride:loadIdxOv(),favMarkets:loadFav(),weather:loadWeather(),mktPrices:loadMkt(),archive:loadArch()});
 // 外部來源資料（雲端下載、備份還原）的文字一律中和 HTML 特殊字元，
 // 防止有人在同步文件裡寫入 <script> 等內容後在本機執行（XSS）。
 // 換成外觀相近的全形字（例：EC<2.5 → EC＜2.5），資料仍可閱讀。
@@ -1409,6 +1411,7 @@ function applySnapshot(d){
   if(Array.isArray(d.favMarkets))saveFav(d.favMarkets);
   if(Array.isArray(d.weather))saveWeather(d.weather);
   if(Array.isArray(d.mktPrices))saveMkt(d.mktPrices);
+  if(Array.isArray(d.archive))saveArch(d.archive);
   applyIdxOverride();
 }
 // 寬鬆解析 Firebase 設定（接受 JSON 或 JS 物件字面值）
@@ -1452,7 +1455,7 @@ async function cloudPull(){const s=loadSync();const db=await fbDb();
 // 雲端資料要蓋掉本機前，若兩者不同就把本機現況另存一份，可在工具頁還原
 function backupBeforeOverwrite(incoming){try{
   const cur=snapshot();if(!cur.plots.length&&!cur.contracts.length)return;
-  const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets,weather:incoming.weather||cur.weather,mktPrices:incoming.mktPrices||cur.mktPrices});
+  const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets,weather:incoming.weather||cur.weather,mktPrices:incoming.mktPrices||cur.mktPrices,archive:incoming.archive||cur.archive});
   if(JSON.stringify(cur)===JSON.stringify(inc))return;
   localStorage.setItem("farm-sync-backup",JSON.stringify({at:Date.now(),data:cur}));
 }catch(_){}}
@@ -5234,6 +5237,89 @@ function renderActualRevenue(r){
   if(!a.cost)h+='<div class="note" style="margin:6px 0 0">用「快速登錄 → 💰 成本」記下肥料、農藥、人工等支出，就能算出毛利。</div>';
   return h+'</div>';
 }
+/* ---------- 季末成績單＋歷史季別 ---------- */
+function seasonReport(r){
+  const c=CROPS[r.crop]||{};const recs=r.records||[];
+  const hs=recs.filter(x=>x.type==="harv"&&+x.qty>0).sort((a,b)=>a.date<b.date?-1:1);
+  const kg=hs.reduce((a,x)=>a+(+x.qty),0),g1=hs.reduce((a,x)=>a+(+x.g1||0),0);
+  const ar=actualRevenue(r);const ecs=recs.filter(x=>x.type==="ecph"&&+x.ec>0).map(x=>+x.ec);
+  const sprays=recs.filter(x=>x.type==="spray");const tg={};sprays.forEach(x=>{if(x.target)tg[x.target]=(tg[x.target]||0)+1;});
+  const ipmAlerts=recs.filter(x=>x.type==="ipm"&&Object.entries({粉蝨:+x.wf,薊馬:+x.th,葉蟎:+x.sm,蚜蟲:+x.ap}).some(([k,v])=>v>=(IPM_THR[k]||99))).length;
+  const last=hs.length?hs[hs.length-1].date:null;
+  return {plot:r.plot,crop:r.crop,plants:+r.plants||0,plantDate:r.date,firstHarv:hs.length?hs[0].date:null,lastHarv:last,
+    days:Math.round(((last?parseD(last):today())-parseD(r.date))/DAY),harvCount:hs.length,kg:Math.round(kg*10)/10,
+    kgPerPlant:+r.plants>0?Math.round(kg/+r.plants*100)/100:null,std:YIELD_PER_PLANT[r.crop]||null,gradePct:kg?Math.round(g1/kg*100):null,
+    revenue:Math.round(ar.rev),soldKg:Math.round(ar.soldKg*10)/10,avgPrice:ar.soldKg?Math.round(ar.rev/ar.soldKg):null,cost:Math.round(ar.cost),
+    profit:ar.rev?Math.round(ar.rev-ar.cost):null,unpricedKg:Math.round(ar.unpricedKg*10)/10,
+    sprayCount:sprays.length,sprayTargets:tg,fertCount:recs.filter(x=>x.type==="fert").length,ecCount:ecs.length,
+    ecMean:ecs.length?Math.round(ecs.reduce((a,b)=>a+b,0)/ecs.length*10)/10:null,ipmCount:recs.filter(x=>x.type==="ipm").length,ipmAlerts,recCount:recs.length};
+}
+// 依數據產生「下一季可以注意」：只根據有記錄的數字，不臆測
+function seasonTips(rp){
+  const t=[];
+  if(rp.kgPerPlant!=null&&rp.std){if(rp.kgPerPlant<rp.std.lo)t.push("每株產量 "+rp.kgPerPlant+" kg，低於一般水準（"+rp.std.lo+"–"+rp.std.hi+" kg）。可對照這季的 EC 紀錄與施肥次數，找出是哪個階段掉下來。");
+    else if(rp.kgPerPlant>rp.std.hi)t.push("每株產量高於一般水準，這季的做法值得照著重複。");}
+  if(rp.gradePct!=null&&rp.gradePct<50)t.push("特級只佔 "+rp.gradePct+"%。下季可加強疏果、注意採收熟度與裂果防護。");
+  if(rp.ecCount<10&&rp.days>30)t.push("這季只記了 "+rp.ecCount+" 次 EC。EC 是判斷問題最直接的線索，建議至少每 2–3 天記一次。");
+  if(rp.sprayCount>=8)t.push("用藥 "+rp.sprayCount+" 次偏多。下季加強黏板監測，在蟲數剛上升時處理，通常能少噴幾次。");
+  if(rp.ipmCount===0&&rp.days>30)t.push("這季沒有黏板巡查紀錄。下季建議每週記一次，才能及早發現蟲害。");
+  if(!rp.cost)t.push("沒有記錄成本，所以算不出真正賺多少。下季記下肥料、農藥、人工等支出。");
+  if(rp.unpricedKg>0)t.push("有 "+rp.unpricedKg+" kg 沒填售價，實際收入可能被低估。");
+  return t;
+}
+function seasonReportHtml(rp){
+  const f=n=>n==null?"—":Math.round(n).toLocaleString();
+  const yv=rp.kgPerPlant==null||!rp.std?"":rp.kgPerPlant<rp.std.lo?' <span class="daily-badge urgent">偏低</span>':rp.kgPerPlant>rp.std.hi?' <span class="daily-badge today">很好</span>':' <span class="daily-badge today">正常</span>';
+  const row=(k,v)=>'<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:.86rem"><span style="color:var(--ink-soft)">'+k+'</span><b style="text-align:right">'+v+'</b></div>';
+  const tg=Object.entries(rp.sprayTargets||{}).map(([k,n])=>escH(k)+"×"+n).join("、");
+  const tips=seasonTips(rp);
+  return '<div class="kpis" style="grid-template-columns:repeat(3,1fr);margin-bottom:10px">'+
+      '<div class="kpi"><b style="font-size:1.3rem">'+f(rp.kg)+'</b><small>總採收 kg</small></div>'+
+      '<div class="kpi"><b style="font-size:1.3rem">'+(rp.kgPerPlant==null?"—":rp.kgPerPlant)+'</b><small>每株 kg</small></div>'+
+      '<div class="kpi'+(rp.profit!=null&&rp.profit<0?' warn':'')+'"><b style="font-size:1.3rem">'+f(rp.profit)+'</b><small>毛利（元）</small></div></div>'+
+    row("作物 · 株數",escH(rp.crop)+" · "+f(rp.plants)+" 株")+
+    row("期間",escH(rp.plantDate)+" 定植"+(rp.lastHarv?" → "+escH(rp.lastHarv)+" 末採":"")+"（"+rp.days+" 天）")+
+    row("每株產量",(rp.kgPerPlant==null?"—":rp.kgPerPlant+" kg")+(rp.std?'<span style="color:var(--ink-soft);font-weight:400">（一般 '+rp.std.lo+"–"+rp.std.hi+"）</span>":"")+yv)+
+    row("特級比例",rp.gradePct==null?"—":rp.gradePct+"%")+
+    row("實收 · 平均單價",rp.revenue?"NT$"+f(rp.revenue)+" · "+rp.avgPrice+" 元/kg":"未填售價")+
+    row("已記成本",rp.cost?"NT$"+f(rp.cost):"未記錄")+
+    row("用藥",rp.sprayCount+" 次"+(tg?'<div style="font-weight:400;font-size:.78rem;color:var(--ink-soft)">'+tg+'</div>':""))+
+    row("施肥 · EC 記錄",rp.fertCount+" 次 · "+rp.ecCount+" 次"+(rp.ecMean?"（平均 EC "+rp.ecMean+"）":""))+
+    row("黏板巡查",rp.ipmCount+" 次"+(rp.ipmAlerts?"（超標 "+rp.ipmAlerts+" 次）":""))+
+    (tips.length?'<div style="margin-top:10px;padding:10px 12px;background:var(--card2);border-radius:10px;font-size:.84rem;line-height:1.6"><b>📝 下一季可以注意</b><ul style="margin:4px 0 0 18px;padding:0">'+tips.map(x=>'<li>'+escH(x)+'</li>').join("")+'</ul></div>':'');
+}
+function endSeasonModal(){
+  const r=load()[CUR];if(!r)return;const rp=seasonReport(r);const c=CROPS[r.crop];const mr=document.getElementById("modal-root");
+  const he=c?addD(addD(parseD(r.date),c.grow),c.dur):null;const early=he&&today()<he;
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>🏁 '+escH(r.plot)+' 本季成績單</h3>'+seasonReportHtml(rp)+
+    (early?'<div class="info" style="margin-top:10px;color:var(--warn)">預計採收期到 '+md(he)+'，還沒結束。確定要提早結束這一季嗎？</div>':'')+
+    '<p class="note" style="margin-top:10px">封存後，這季的所有紀錄會移到田區頁下方的「📚 過去的季別」，可以和下一季比較。這塊田就能開始新的一季。</p>'+
+    '<button class="btn" id="es-ok">封存並結束這一季</button><button class="btn sec" id="es-x">先不要</button></div></div>';
+  document.getElementById("es-x").onclick=()=>mr.innerHTML="";
+  document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
+  document.getElementById("es-ok").onclick=()=>{
+    const p=load();const cur=p[CUR];if(!cur)return;
+    const a=loadArch();a.push({id:"s"+Date.now(),archivedAt:fmtD(today()),report:seasonReport(cur),plot:cur});
+    if(saveArch(a)===false)return;p.splice(CUR,1);save(p);mr.innerHTML="";CUR=null;renderPlots();window.scrollTo(0,0);
+  };
+}
+function archiveListHtml(){
+  const a=loadArch();if(!a.length)return "";
+  const groups={};a.forEach(x=>{const k=x.report.plot;(groups[k]=groups[k]||[]).push(x);});
+  const f=n=>n==null?"—":Math.round(n).toLocaleString();
+  return '<div class="card"><h3 style="margin:0 0 4px;font-size:1rem">📚 過去的季別（'+a.length+'）</h3><p class="note" style="margin:0 0 8px">同一塊田的各季並排，點任一列看完整成績單。</p>'+
+    Object.entries(groups).map(([k,xs])=>'<div style="font-weight:800;font-size:.86rem;margin:8px 0 4px">'+escH(k)+'</div>'+
+      '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem;white-space:nowrap"><tr style="color:var(--ink-soft);text-align:right"><th style="text-align:left;font-weight:600">定植</th><th style="font-weight:600">作物</th><th style="font-weight:600">每株kg</th><th style="font-weight:600">特級</th><th style="font-weight:600">元/kg</th><th style="font-weight:600">毛利</th></tr>'+
+      xs.slice().sort((x,y)=>x.report.plantDate<y.report.plantDate?1:-1).map(x=>{const rp=x.report;return '<tr data-arch="'+escH(x.id)+'" style="cursor:pointer;text-align:right;border-top:1px solid var(--line)"><td style="text-align:left;padding:6px 0">'+escH(rp.plantDate)+'</td><td>'+escH(rp.crop)+'</td><td>'+(rp.kgPerPlant==null?"—":rp.kgPerPlant)+'</td><td>'+(rp.gradePct==null?"—":rp.gradePct+"%")+'</td><td>'+(rp.avgPrice||"—")+'</td><td>'+f(rp.profit)+'</td></tr>';}).join("")+'</table></div>').join("")+'</div>';
+}
+function archiveModal(id){
+  const x=loadArch().find(e=>e.id===id);if(!x)return;const mr=document.getElementById("modal-root");
+  mr.innerHTML='<div class="modal-bg" id="mbg"><div class="modal"><h3>📚 '+escH(x.report.plot)+'・'+escH(x.report.crop)+'</h3><p class="note">'+escH(x.archivedAt)+' 封存</p>'+seasonReportHtml(x.report)+
+    '<div class="row2" style="margin-top:10px"><button class="btn sec" id="ar-x">關閉</button><button class="btn sec" id="ar-del" style="color:var(--warn)">從歷史刪除</button></div></div></div>';
+  document.getElementById("ar-x").onclick=()=>mr.innerHTML="";
+  document.getElementById("mbg").onclick=e=>{if(e.target.id==="mbg")mr.innerHTML="";};
+  document.getElementById("ar-del").onclick=()=>{if(!confirm("從歷史刪除這一季？刪除後無法復原。"))return;saveArch(loadArch().filter(e=>e.id!==id));mr.innerHTML="";renderPlots();};
+}
 function renderProfitCard(r){
   const harvRecs=(r.records||[]).filter(x=>x.type==="harv"&&(+x.qty||0)>0);
   const costRecs=(r.records||[]).filter(x=>x.type==="cost"&&(+x.amount||0)>0);
@@ -5616,7 +5702,7 @@ function renderPlots(){
       (age>=0?'<span class="hs-badge '+hs.cls+'">'+hs.score+' '+hs.label+'</span>':'')+
       '</div></div>';}).join(""):'';
     const emptyGuide=!plots.length?renderOnboarding():'';
-    v.innerHTML='<h2>我的田區</h2><p class="note">點田區可登錄施肥/用藥/採收等紀錄。資料存在你的手機。</p>'+renderTodayActions(plots)+emptyGuide+list+
+    v.innerHTML='<h2>我的田區</h2><p class="note">點田區可登錄施肥/用藥/採收等紀錄。資料存在你的手機。</p>'+renderTodayActions(plots)+emptyGuide+list+archiveListHtml()+
       '<div class="card"><h3 style="margin:0 0 2px">＋ 新增田區</h3>'+
       '<label class="f">畦區名稱</label><input class="t" id="np" placeholder="例如 A區">'+
       '<label class="f">作物</label><select class="t" id="nc">'+opts+'</select>'+
@@ -5628,6 +5714,7 @@ function renderPlots(){
     v.querySelector("#nc").onchange=function(){const el=v.querySelector("#nc-info");if(el)el.innerHTML=renderCropInfoCard(this.value);};
     v.querySelectorAll(".card.tap").forEach(cd=>cd.onclick=()=>openPlot(+cd.dataset.i));
     v.querySelectorAll(".ta-row").forEach(el=>el.onclick=()=>openPlot(+el.dataset.i));
+    v.querySelectorAll("[data-arch]").forEach(el=>el.onclick=()=>archiveModal(el.dataset.arch));
     return;
   }
   // 詳情
@@ -5790,8 +5877,10 @@ function renderPlots(){
     renderActualRevenue(r)+
     renderProfitCard(r)+
     '<div class="card"><h3 style="margin:0 0 6px;font-size:1rem">紀錄歷史 <span style="color:var(--ink-soft);font-weight:400;font-size:.8rem">('+((r.records||[]).length)+' 筆)</span></h3>'+(recs||'<div class="empty" style="padding:16px">尚無紀錄，用上方按鈕登錄。</div>')+'</div>'+
+    '<button class="btn" id="endseason">🏁 結束本季・看成績單</button>'+
     '<button class="btn sec" id="delp">刪除此田區</button>';
   v.querySelector("#bk").onclick=()=>{CUR=null;renderPlots();};
+  v.querySelector("#endseason").onclick=()=>endSeasonModal();
   v.querySelector("#delp").onclick=()=>{if(confirm("確定刪除「"+r.plot+"」及其所有紀錄？")){const p=load();p.splice(CUR,1);save(p);CUR=null;renderPlots();}};
   v.querySelectorAll(".task input").forEach(b=>b.onchange=()=>localStorage.setItem(b.dataset.k,b.checked?"1":"0"));
   v.querySelectorAll("[data-log]").forEach(b=>b.onclick=()=>b.dataset.log==="ai"?aiModal():logModal(b.dataset.log));
@@ -8472,7 +8561,7 @@ function toolOpen(title,keepScroll){
 const PLOT_TABS=[["today","今天"],["guide","照顧指南"],["harv","採收銷售"],["log","紀錄"]];
 function _plotCardTab(el){
   const ttl=(el.querySelector("h3,h4")||el).textContent.trim().replace(/\s+/g," ");const cls=el.className||"";
-  if(el.id==="delp"||/^紀錄歷史/.test(ttl))return "log";
+  if(el.id==="delp"||el.id==="endseason"||/^紀錄歷史/.test(ttl))return "log";
   if(/^(今日待辦|快速登錄紀錄)/.test(ttl)||/health-alerts|act-strip|week-plan-card/.test(cls)||/^📊\s*農場健康總覽|農場健康總覽/.test(ttl.slice(0,12)))return "today";
   if(/rev-card|hp-card|hsc-card|hm-card|gpk-card|phg-card|profit-card/.test(cls)||/採收時機|通路|收益|輪作|下輪|採收安全|採後|採收期進行中/.test(ttl.slice(0,20)))return "harv";
   if(el.querySelector("svg")&&/EC|pH/.test(ttl.slice(0,30)))return "log";
