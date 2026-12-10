@@ -1607,7 +1607,7 @@ function tasksFor(rec){
   out.today.push("👀 巡視植株異常（黃化/捲葉/落花/裂果）");
   if(age%7===0)out.today.push("🪤 黏板巡查病蟲害");
   if(age>=c.grow){out.today.push("🧺 採收期第"+(age-c.grow)+"天：分批採收、記錄產量");}
-  else if(c.grow-age<=7&&c.grow-age>0)out.soon.push(md(addD(plant,c.grow))+"（"+(c.grow-age)+"天）預計開始採收");
+  else{const hs=harvStartOf(rec),dh=Math.round((hs-today())/DAY);if(dh<=7&&dh>0)out.soon.push(md(hs)+"（"+dh+"天）預計開始採收");}
   return out;
 }
 
@@ -4698,9 +4698,9 @@ function renderDash(){
   });
 
   // 近期採收 + 今日任務摘要
-  let upcoming=plots.map(r=>{const c=CROPS[r.crop];const[,,age]=stageOf(r);const d=c.grow-age;return{r,d,age,c};})
+  let upcoming=plots.map(r=>{const c=CROPS[r.crop];const[,,age]=stageOf(r);const hs=harvStartOf(r);const d=Math.round((hs-today())/DAY);return{r,d,age,c,hs};})
     .filter(x=>x.age>=0&&x.d>0&&x.d<=30).sort((a,b)=>a.d-b.d);
-  let up=upcoming.length?'<div class="card">'+upcoming.map(x=>'<div class="rec"><span class="rd">'+x.d+'天</span><span class="rt"><b>'+x.r.plot+' '+x.r.crop+'</b> 預計 '+md(addD(parseD(x.r.date),x.c.grow))+' 開始採收</span></div>').join("")+'</div>':'';
+  let up=upcoming.length?'<div class="card">'+upcoming.map(x=>'<div class="rec"><span class="rd">'+x.d+'天</span><span class="rt"><b>'+x.r.plot+' '+x.r.crop+'</b> 預計 '+md(x.hs)+' 開始採收</span></div>').join("")+'</div>':'';
 
   v.innerHTML=kpi+
     '<div class="sec-h"><h3>各田區生育進度</h3><span>點卡片看詳情與紀錄</span></div>'+cards+

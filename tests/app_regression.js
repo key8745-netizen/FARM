@@ -88,6 +88,9 @@ function seed() {
   ok(await pg.evaluate(() => { const e = document.querySelector(".gdd-fc"); return !!e && e.closest(".seg-pane").dataset.tab === "today"; }), "積熱預估卡在「今天」分頁");
   const pa = await pg.evaluate(() => { const a = phiAdvice(load()[0], fmtD(today()), 30); return { lv: a.lv, hs: fmtD(a.harvStart) }; });
   ok(pa.lv === "ok" && pa.hs === await pg.evaluate(() => fmtD(addD(today(), 53))), "用藥安全期以積熱預估開採日判斷：" + JSON.stringify(pa));
+  await pg.evaluate(() => go("dash")); await pg.waitForTimeout(300);
+  ok(!(await pg.locator("#view-dash").innerText()).includes("A區 牛番茄 預計"), "總覽「即將採收」用積熱預估（53 天後，不在 30 天清單內）");
+  await pg.evaluate(() => { go("plots"); openPlot(0); }); await pg.waitForTimeout(200);
   // 沒有任何校正資料 → 不顯示預估（不用憑空的標準值）
   ok((await pg.evaluate(() => { localStorage.removeItem("farm-archive-v1"); const p = load(); p.splice(1, 1); save(p); return gddForecast(load()[0]).status; })) === "uncalibrated", "沒有已採收季別 → uncalibrated");
 
