@@ -1,4 +1,4 @@
-// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估）
+// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊）
 //
 // 執行（第一次要裝 Playwright，不寫進 package.json）：
 //   npm i --no-save playwright && npx playwright install chromium
@@ -136,6 +136,41 @@ function seed() {
   ok((await pg.locator("#bk-res").innerText()).includes("2 季歷史"), "還原訊息列出歷史季別");
   // snapshot（雲端同步上傳的內容）也包含這些資料
   ok(await pg.evaluate(() => { const s = snapshot(); return ["weather", "mktPrices", "archive"].every(k => Array.isArray(s[k])); }), "雲端同步 snapshot 含天氣、行情、歷史");
+
+  // 6) 天氣自動補齊（Open-Meteo 用 route 模擬）：只補缺的日子、不蓋手動紀錄、不補今天、壞資料丟棄
+  await reseed();
+  // A區 38 天前定植：定植後只留 -2、-1 兩天手動紀錄 → 覆蓋率不足
+  await pg.evaluate(() => { const lo = fmtD(addD(today(), -38)), hi = fmtD(addD(today(), -2)), t = fmtD(today());
+    saveWeather(loadWeather().filter(x => x.date < lo || (x.date >= hi && x.date < t))); });
+  const om = await pg.evaluate(() => { const time = [], mx = [], mn = [], pr = [];
+    for (let i = -92; i <= 0; i++) { time.push(fmtD(addD(today(), i))); mx.push(i === -1 ? 99 : i === -5 ? null : 25); mn.push(15); pr.push(i === -10 ? 3.24 : 0); }
+    return { daily: { time, temperature_2m_max: mx, temperature_2m_min: mn, precipitation_sum: pr } }; });
+  let omUp = true;
+  await pg.route(/api\.open-meteo\.com/, r => omUp && r.request().url().includes("past_days=92") ? r.fulfill({ json: om }) : r.abort());
+  ok((await pg.evaluate(() => gddForecast(load()[0]).status)) === "coverage", "定植後天氣紀錄不足 → coverage");
+  await pg.evaluate(() => { go("plots"); openPlot(0); }); await pg.waitForTimeout(300);
+  ok((await pg.locator(".gdd-fc").innerText()).includes("只記了 2 天"), "田區頁顯示紀錄不足與補齊按鈕");
+  await pg.locator(".gdd-fc button").click(); await pg.waitForTimeout(400);
+  const wf = await pg.evaluate(() => { const w = loadWeather(), g = d => w.find(x => x.date === fmtD(addD(today(), d)));
+    return { auto: w.filter(x => x.src === "auto").length, m1: g(-1).tmax, m1src: g(-1).src || "", d5: !!g(-5), d0: !!g(0), rain: g(-10).rain }; });
+  ok(wf.auto === 35 && wf.m1 === 25 && !wf.m1src && !wf.d5 && !wf.d0 && wf.rain === 3.2, "只補缺的 35 天，手動紀錄不被蓋、今天與缺值不補：" + JSON.stringify(wf));
+  ok((await pg.locator("#view-plots .prog-l").first().innerText()).includes("積熱估 " + await mdOf(53)), "補齊後田區頁首出現積熱預估日");
+  ok((await pg.evaluate(() => cleanWeather([{ date: "2026-12-02", tmax: 1, tmin: 0, src: "auto" }, { date: "2026-12-03", tmax: 1, tmin: 0, src: "x" }]).map(x => x.src || "-").join())) === "auto,-",
+    "同步／還原保留 src:auto，其他 src 丟棄");
+  await pg.evaluate(() => go("tools")); await pg.waitForTimeout(200);
+  ok((await pg.inputValue("#wx-date")) === await pg.evaluate(() => fmtD(today())), "氣候記錄日期預設今天");
+  ok((await pg.evaluate(() => document.querySelector("#wx-result").innerText)).includes("自動"), "紀錄表標示自動補的日子");
+  omUp = false;
+  const nW = await pg.evaluate(() => loadWeather().length);
+  await pg.evaluate(() => document.querySelector("#wx-fill").click()); await pg.waitForTimeout(300);
+  ok((await pg.evaluate(() => document.querySelector("#wx-fill-res").textContent)).includes("連不上") && (await pg.evaluate(() => loadWeather().length)) === nW, "連不上氣象資料 → 顯示訊息、資料不變");
+  await pg.unroute(/api\.open-meteo\.com/);
+  // 紀錄表第一列是最新一筆；高溫警示看的是最近 7 天（之前誤用 14 筆裡較舊的 7 筆）
+  const wt = await pg.evaluate(() => { const w = [];
+    for (let i = -13; i <= 0; i++) w.push({ date: fmtD(addD(today(), i)), tmax: i > -7 ? 33 : 25, tmin: 15, rh: null, rain: 0 });
+    saveWeather(w); window._wxRefresh(); const res = document.querySelector("#wx-result");
+    return { first: res.querySelector("tbody td").textContent, hot: res.innerText.includes("近7天高溫") }; });
+  ok(wt.first === (await pg.evaluate(() => fmtD(today()).slice(5))) && wt.hot, "紀錄表最新在上、高溫警示用最近 7 天：" + JSON.stringify(wt));
 
   ok(errs.length === 0, "沒有 JS 錯誤 " + (errs.length ? JSON.stringify(errs) : ""));
   await b.close(); server.close();

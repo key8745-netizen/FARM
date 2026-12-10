@@ -1408,7 +1408,7 @@ function sanitizeDeep(x){
 const _isDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s);
 const _numOrNull=v=>v===null||v===undefined||v===""||!isFinite(+v)?null:+v;
 const cleanWeather=a=>a.filter(x=>x&&_isDate(x.date)&&_numOrNull(x.tmax)!=null&&_numOrNull(x.tmin)!=null)
-  .map(x=>({date:x.date,tmax:+x.tmax,tmin:+x.tmin,rh:_numOrNull(x.rh),rain:_numOrNull(x.rain)||0}));
+  .map(x=>Object.assign({date:x.date,tmax:+x.tmax,tmin:+x.tmin,rh:_numOrNull(x.rh),rain:_numOrNull(x.rain)||0},x.src==="auto"?{src:"auto"}:{}));
 const cleanMkt=a=>a.filter(x=>x&&_isDate(x.date)&&typeof x.crop==="string").map((x,i)=>{
   const o={id:/^[\w-]{1,40}$/.test(x.id)?x.id:"mkt-imp-"+i,date:x.date,crop:x.crop,ch:typeof x.ch==="string"?x.ch:""};
   ["g1","g2","g3"].forEach(k=>{const n=_numOrNull(x[k]);if(n)o[k]=n;});return o;});
@@ -1624,6 +1624,20 @@ async function fetchWeather(){
     '&timezone=Asia%2FTaipei&forecast_days=5';
   const r=await fetch(url);if(!r.ok)throw new Error(r.status);
   const d=await r.json();_wxCache=d;_wxAt=Date.now();return d;
+}
+// 用 Open-Meteo 補齊近 92 天沒記到的天氣，積熱預估才不必每天手動記錄。
+// 補的是戶外模型氣溫（標 src:"auto"），不覆蓋手動紀錄；今天還沒過完不補。
+async function fillWeatherGaps(){
+  const url='https://api.open-meteo.com/v1/forecast?latitude='+WX_LAT+'&longitude='+WX_LON+
+    '&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=Asia%2FTaipei&past_days=92&forecast_days=1';
+  const res=await fetch(url);if(!res.ok)throw new Error(res.status);
+  const d=(await res.json()).daily||{},col=k=>d[k]||[],r1=v=>Math.round(v*10)/10;
+  const all=loadWeather(),have=new Set(all.map(x=>x.date)),now=fmtD(today());let n=0;
+  col("time").forEach((t,i)=>{const hi=_numOrNull(col("temperature_2m_max")[i]),lo=_numOrNull(col("temperature_2m_min")[i]);
+    if(!_isDate(t)||t>=now||have.has(t)||hi==null||lo==null)return;
+    all.push({date:t,tmax:r1(hi),tmin:r1(lo),rh:null,rain:r1(_numOrNull(col("precipitation_sum")[i])||0),src:"auto"});n++;});
+  if(n)saveWeather(all);
+  return n;
 }
 function wxAlerts(wx){
   const hints=[];const d=wx.daily||{};
@@ -5369,8 +5383,14 @@ function gddForecast(r){
   const left=Math.max(0,Math.ceil((req.gdd-acc)/rate));const pred=addD(today(),left);
   return {status:"ok",pred,fixed,diff:Math.round((pred-fixed)/DAY),n:req.n,acc:Math.round(acc),req:Math.round(req.gdd),rate:Math.round(rate*10)/10,pct:Math.min(100,Math.round(acc/req.gdd*100))};
 }
+// 田區頁：天氣紀錄不夠時，直接補齊後重繪
+function gddFillFromPlot(btn){btn.disabled=true;btn.textContent="補齊中…";
+  fillWeatherGaps().then(()=>renderPlots()).catch(()=>{btn.disabled=false;btn.textContent="連不上氣象資料，請稍後再試";});}
 function renderGddForecast(r){
-  const f=gddForecast(r);if(!f||f.status!=="ok"&&f.status!=="cold")return "";
+  const f=gddForecast(r);
+  if(f&&f.status==="coverage")return '<div class="card gdd-fc"><b>🌡️ 積熱預估</b><div style="font-size:.82rem;margin-top:4px">定植以來 '+f.days+' 天只記了 '+f.recDays+' 天的天氣，還不能預估開採日。</div>'+
+    '<button class="btn sec" style="margin-top:8px" onclick="gddFillFromPlot(this)">☁️ 自動補齊缺漏天數</button><div class="note" style="margin:4px 0 0">用 Open-Meteo 戶外氣溫補近 92 天沒記到的日子，不會蓋掉你自己記的。</div></div>';
+  if(!f||f.status!=="ok"&&f.status!=="cold")return "";
   if(f.status==="cold")return '<div class="card gdd-fc"><b>🌡️ 積熱預估</b><div style="font-size:.84rem;margin-top:4px">最近太冷，作物幾乎沒在累積生長熱量（已累積 '+f.acc+' / 約需 '+f.req+'）。一般天數算法的 '+md(f.fixed)+' 開採可能會延後。</div></div>';
   const d=f.diff;const cmp=d===0?"和一般天數差不多":d>0?"比一般天數（"+md(f.fixed)+"）<b>晚 "+d+" 天</b>":"比一般天數（"+md(f.fixed)+"）<b>早 "+(-d)+" 天</b>";
   return '<div class="card gdd-fc"><b>🌡️ 依你記錄的溫度，預估 '+md(f.pred)+' 開始採收</b>'+
@@ -6762,6 +6782,8 @@ function renderTools(){
     '<div style="grid-column:span 2"><label class="f">降雨量 (mm)（無降雨填 0）</label><input class="t" type="number" id="wx-rain" placeholder="0" step="0.5"></div>'+
     '</div>'+
     '<button class="btn" id="wx-save">📝 記錄今日氣候</button>'+
+    '<button class="btn sec" id="wx-fill" style="margin-top:8px">☁️ 自動補齊缺漏天數（近 92 天）</button>'+
+    '<p class="note" id="wx-fill-res" style="margin:6px 0 0">沒記到的日子用 Open-Meteo 戶外氣溫補上（標「自動」），不會蓋掉你自己記的。</p>'+
     '<div id="wx-result" style="margin-top:12px"></div>'+
     '</div>'+
     '<div class="card" id="wx-gdd-card" style="display:none"></div>'+
@@ -8250,13 +8272,13 @@ function renderTools(){
   ;(function(){
     var wxDate=v.querySelector('#wx-date');
     if(!wxDate)return;
-    wxDate.value=today();
+    wxDate.value=fmtD(today());
     var wxGdd=v.querySelector('#wx-gdd-card');
     function gddD(hi,lo,base){return Math.max(0,((hi+lo)/2)-base);}
     window._wxRefresh=function(){
       var wxRes=v.querySelector('#wx-result');
       if(!wxRes)return;
-      var recs=loadWeather().sort(function(a,b){return a.date>b.date?1:-1;}).slice(-14).reverse();
+      var recs=loadWeather().sort(function(a,b){return a.date>b.date?1:-1;}).slice(-14);   // 由舊到新：圖表左舊右新，r7 才是最近 7 天
       if(!recs.length){
         wxRes.innerHTML='<p class="note" style="margin:0;color:var(--ink-soft)">尚無記錄，填寫上方表單開始建立氣候資料庫。</p>';
         if(wxGdd)wxGdd.style.display='none';
@@ -8302,8 +8324,8 @@ function renderTools(){
       if(maxC>=3)alertHtml+='<div style="background:var(--warn-bg);border-left:3px solid var(--accent);border-radius:7px;padding:8px 10px;font-size:.75rem;margin-bottom:6px">⚠️ 連續 <b>'+maxC+' 天</b>濕度 >80%！灰黴病、晚疫病高風險，請巡查葉背並噴施預防性殺菌劑。</div>';
       if(hiT>=3)alertHtml+='<div style="background:#fff3e0;border-left:3px solid #f5a623;border-radius:7px;padding:8px 10px;font-size:.75rem;margin-bottom:6px;color:#7a4000">🌡️ 近7天高溫（>30°C）達 <b>'+hiT+' 天</b>，注意熱緊迫與白粉病，加強通風。</div>';
       // 記錄表
-      var tRows=recs.slice().reverse().slice(0,7).map(function(r){
-        return'<tr><td>'+r.date.slice(5)+'</td>'+
+      var tRows=recs.slice(-7).reverse().map(function(r){
+        return'<tr><td>'+r.date.slice(5)+(r.src==='auto'?' <span style="font-size:.6rem;color:var(--ink-soft)">自動</span>':'')+'</td>'+
           '<td style="color:#e74c3c">'+r.tmax+'°</td>'+
           '<td style="color:#5b9bd5">'+r.tmin+'°</td>'+
           '<td>'+(r.rh!=null?r.rh+'%':'—')+'</td>'+
@@ -8324,7 +8346,7 @@ function renderTools(){
       var plots=load(),wAll=loadWeather();
       var active=plots.filter(function(r){
         var c=CROPS[r.crop];if(!c||!r.date)return false;
-        var age=Math.floor((new Date(today())-new Date(r.date))/DAY);
+        var age=_dd(r.date,fmtD(today()));   // new Date("YYYY-MM-DD") 是 UTC，台灣時區會少算一天
         return age>=0&&age<=c.grow+c.dur;
       });
       if(!active.length){wxGdd.style.display='none';return;}
@@ -8369,6 +8391,12 @@ function renderTools(){
       if(rhEl)rhEl.value='';
       if(rainEl)rainEl.value='0';
       window._wxRefresh();
+    };
+    v.querySelector('#wx-fill').onclick=function(){
+      var b=this,res=v.querySelector('#wx-fill-res');b.disabled=true;res.textContent='補齊中…';
+      fillWeatherGaps().then(function(n){res.textContent=n?'已補上 '+n+' 天的氣溫紀錄。':'近 92 天都有紀錄，不用補。';window._wxRefresh();})
+        .catch(function(){res.textContent='連不上氣象資料（離線或網路受限），請稍後再試。';})
+        .then(function(){b.disabled=false;});
     };
     window._wxRefresh();
   })();
