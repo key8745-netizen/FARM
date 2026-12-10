@@ -1,0 +1,21 @@
+# 每次 push／PR 自動跑 app/index.html 回歸測試（Playwright + Chromium）
+# 本機執行方式見 tests/app_regression.js 開頭說明
+name: regression
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # 固定版本，避免 Playwright 改版讓測試無故壞掉；要升級時改這裡
+      - run: npm i --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/app_regression.js

@@ -1442,12 +1442,22 @@ async function authHeaders(){const u=await fbAuthUser();
   if(!u)throw new Error("請先用 Google 帳號登入（工具 → 帳號安全）");
   return {Authorization:"Bearer "+await u.getIdToken()};}
 async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("尚未設定雲端同步");
-  const u=await fbAuthUser();if(!u)throw new Error("請先用 Google 帳號登入才能同步");
+  const u=await fbAuthUser();if(!u){const e=new Error("請先用 Google 帳號登入才能同步");e.code="no-auth";throw e;}
   return window.firebase.firestore();}
+// 資料指紋：記下「上次同步時本機的資料」，開啟時才知道這台之後有沒有改過（例如離線時記的）
+const _hash=str=>{let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(36)+"."+str.length;};
+// 同步成功：記下時間與指紋、清掉錯誤
+function syncDone(at,json){_syncWarnRefresh(()=>{const s=loadSync();s.lastSync=at;s.lastHash=_hash(json||JSON.stringify(snapshot()));s.okAt=Date.now();s.err=null;saveSync(s);});}
+// 同步失敗：記下原因，總覽頁會提醒（還沒登入不算失敗）
+function syncFail(e){if(!e||e.code==="no-auth")return;_syncWarnRefresh(()=>{const s=loadSync();s.err={at:Date.now(),msg:String(e.message||e).slice(0,150)};saveSync(s);});}
+// 同步狀態改變後，總覽頁的警告要跟著出現／消失（App 是先畫總覽、後和雲端對帳）
+function _syncWarnRefresh(fn){const b=syncWarnHtml();fn();if(syncWarnHtml()!==b&&curView()==="dash")renderDash();}
 // 上傳前先確認雲端沒被別台改過（雲端時間 = 本機上次同步時間），否則丟出 conflict，不覆蓋
 async function cloudPush(opts){opts=opts||{};const s=loadSync();const db=await fbDb();
   const ref=db.collection("farms").doc(s.code);
-  const data=Object.assign(snapshot(),{updatedAt:Date.now()});
+  const json=JSON.stringify(snapshot()),data=Object.assign(JSON.parse(json),{updatedAt:Date.now()});   // 指紋記實際上傳的這份
+  // Firestore 單一文件上限 1 MiB：記下大小，接近上限時總覽頁提醒
+  const bytes=new Blob([JSON.stringify(data)]).size;{const s1=loadSync();s1.bytes=bytes;saveSync(s1);}
   await db.runTransaction(async tx=>{
     const cur=await tx.get(ref);
     const cloudAt=cur.exists?(cur.data().updatedAt||0):0;
@@ -1455,37 +1465,61 @@ async function cloudPush(opts){opts=opts||{};const s=loadSync();const db=await f
       const e=new Error("雲端有其他裝置在 "+new Date(cloudAt).toLocaleString()+" 更新的資料");e.code="conflict";e.cloudAt=cloudAt;throw e;}
     tx.set(ref,data);
   });
-  const s2=loadSync();s2.lastSync=data.updatedAt;saveSync(s2);return data.updatedAt;}
+  syncDone(data.updatedAt,json);return data.updatedAt;}
+// 回傳 {at: 雲端時間, backedUp: 本機資料不同、已另存}
 async function cloudPull(){const s=loadSync();const db=await fbDb();
   const doc=await db.collection("farms").doc(s.code).get();
   if(!doc.exists){const e=new Error("雲端尚無此同步碼資料（請先在另一台按上傳）");e.code="no-doc";throw e;}
-  const d=doc.data();backupBeforeOverwrite(d);applySnapshot(d);
-  const s2=loadSync();s2.lastSync=d.updatedAt||Date.now();saveSync(s2);return d.updatedAt;}
+  const d=doc.data();const backedUp=backupBeforeOverwrite(d);applySnapshot(d);
+  syncDone(d.updatedAt||Date.now());return {at:d.updatedAt,backedUp};}
 // 雲端資料要蓋掉本機前，若兩者不同就把本機現況另存一份，可在工具頁還原
 function backupBeforeOverwrite(incoming){try{
-  const cur=snapshot();if(!cur.plots.length&&!cur.contracts.length)return;
+  const cur=snapshot();if(!cur.plots.length&&!cur.contracts.length)return false;
   const inc=sanitizeDeep({plots:incoming.plots||cur.plots,contracts:incoming.contracts||cur.contracts,idxOverride:incoming.idxOverride||cur.idxOverride,favMarkets:incoming.favMarkets||cur.favMarkets,weather:incoming.weather||cur.weather,mktPrices:incoming.mktPrices||cur.mktPrices,archive:incoming.archive||cur.archive});
-  if(JSON.stringify(cur)===JSON.stringify(inc))return;
-  localStorage.setItem("farm-sync-backup",JSON.stringify({at:Date.now(),data:cur}));
-}catch(_){}}
+  if(JSON.stringify(cur)===JSON.stringify(inc))return false;
+  localStorage.setItem("farm-sync-backup",JSON.stringify({at:Date.now(),data:cur}));return true;
+}catch(_){return false;}}
 function curView(){const el=document.querySelector('[id^="view-"]:not(.hidden)');return el?el.id.slice(5):"dash";}
 // 自動同步：定時比對本機快照有變才推送
 let _lastPushSnap="";
-// 本次開啟後要先成功從雲端拉過一次（或確認雲端還沒資料），才允許自動上傳。
+// 本次開啟後要先成功和雲端對帳過一次（或確認雲端還沒資料），才允許自動上傳。
 // 否則拉取失敗時，這台的舊資料會在 15 秒後蓋掉雲端較新的資料。
-let _syncReady=false;
-async function startupPull(){const s=loadSync();if(!s.auto||!s.config||!s.code||_syncReady)return;
-  try{await cloudPull();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;go("dash");}
-  catch(e){if(e&&e.code==="no-doc")_syncReady=true;}}
-function autoSyncTick(){const s=loadSync();if(!s.auto||!s.config||!s.code||!_syncReady)return;
+let _syncReady=false,_pulling=null,_pullTry=Date.now();
+const SYNC_CONFLICT_MSG="另一台裝置更新了雲端資料，已載入最新版本。\n\n這台尚未上傳的修改已另存，可到「工具 → 雲端同步」按「還原下載前的資料」取回。";
+// 開啟時對帳（不是一律拉雲端蓋本機）：
+// - 雲端自上次同步後沒被別台改過 → 這台是最新的，有改過（例如離線時記的）就上傳
+// - 雲端被別台改過 → 載入雲端版；這台若也有沒上傳的修改，已另存並提醒
+function startupPull(){const s=loadSync();if(!s.auto||!s.config||!s.code||_syncReady)return Promise.resolve();
+  if(_pulling)return _pulling;
+  _pulling=(async()=>{try{
+    const db=await fbDb();const doc=await db.collection("farms").doc(s.code).get();
+    const changed=s.lastHash!==_hash(JSON.stringify(snapshot()));
+    if(!doc.exists){_syncReady=true;return;}   // 雲端還沒資料：交給 autoSyncTick 上傳
+    if(s.lastSync&&(doc.data().updatedAt||0)===s.lastSync){if(changed)await cloudPush();else syncDone(s.lastSync);}
+    else{const r=await cloudPull();go(curView());if(r.backedUp&&changed)alert(SYNC_CONFLICT_MSG);}
+    _lastPushSnap=JSON.stringify(snapshot());_syncReady=true;
+  }catch(e){syncFail(e);}finally{_pulling=null;}})();
+  return _pulling;}
+function autoSyncTick(){const s=loadSync();if(!s.auto||!s.config||!s.code)return;
+  // 開啟時沒網路：之後每 2 分鐘重試對帳，不用關掉重開
+  if(!_syncReady){if(navigator.onLine!==false&&Date.now()-_pullTry>120000){_pullTry=Date.now();startupPull();}return;}
   const snap=JSON.stringify(snapshot());if(snap===_lastPushSnap)return;
   cloudPush().then(()=>{_lastPushSnap=snap;}).catch(e=>{
-    if(!e||e.code!=="conflict")return;
+    if(!e||e.code!=="conflict"){syncFail(e);return;}
     // 別台裝置剛上傳過：改為載入雲端最新版，這台未上傳的修改已自動另存
-    cloudPull().then(()=>{_lastPushSnap=JSON.stringify(snapshot());go(curView());
-      alert("另一台裝置剛更新了雲端資料，已載入最新版本。\n\n這台剛才尚未上傳的修改已另存，可到「工具 → 雲端同步」按「還原下載前的資料」取回。");
-    }).catch(()=>{});
+    cloudPull().then(()=>{_lastPushSnap=JSON.stringify(snapshot());go(curView());alert(SYNC_CONFLICT_MSG);}).catch(syncFail);
   });}
+// 總覽頁提醒：自動同步超過一天沒成功、或雲端資料接近 1 MiB 上限
+const SYNC_LIMIT=1048576;
+function syncWarnHtml(){const s=loadSync();if(!s.auto||!s.config||!s.code)return "";const out=[];
+  const ok=s.okAt||s.lastSync||0;   // 最後一次成功和雲端連上
+  if(s.err&&s.err.at>ok&&Date.now()-ok>DAY){
+    const d=Math.floor((Date.now()-ok)/DAY);
+    out.push("⚠️ <b>雲端同步"+(ok?"已 "+d+" 天沒成功":"一直沒成功")+"</b>，最近的資料只存在這支手機。<br><span style=\"font-size:.78rem\">原因："+escH(s.err.msg)+"</span>");}
+  if(s.bytes>SYNC_LIMIT*0.8)out.push("⚠️ 雲端資料已用 <b>"+Math.round(s.bytes/SYNC_LIMIT*100)+"%</b>（上限約 1 MB），滿了就無法同步。請先下載備份，再刪除不需要的過去季別。");
+  return out.length?'<div class="card sync-warn" style="background:var(--warn-bg);color:var(--warn);font-size:.86rem">'+out.join("<hr style=\"border:0;border-top:1px solid currentColor;opacity:.25\">")+
+    '<button class="btn sec" style="margin-top:8px" onclick="openSyncTool()">查看雲端同步設定</button></div>':"";}
+function openSyncTool(){go("tools");const x=[...document.querySelectorAll("#view-tools .tool-sec")].find(e=>/^雲端同步/.test(e.dataset.title));if(x)toolOpen(x.dataset.title);}
 function applyIdxOverride(){const ov=loadIdxOv();Object.entries(ov).forEach(([crop,idx])=>{if(CROPS[crop]&&Array.isArray(idx)&&idx.length===12)CROPS[crop].idx=idx.slice();});}
 let CUR=null; // current plot id in detail
 
@@ -4688,7 +4722,7 @@ function renderDash(){
       '<div style="font-size:.8rem;color:var(--ink-soft);margin-top:11px;padding-top:8px;border-top:1px solid var(--line)">👇 準備好後，點下方「🌱 田區」→「＋ 新增田區」，系統就開始每天引導你了！</div>'+
       '<div class="guide-tip" style="margin-top:8px">💡 加入田區後，每次開啟 App，「今日行動清單」會根據天氣、生育天數與田區狀態，告訴你今天最重要的3件事，並說明原因和做法。</div>'+
       '</div>';
-    v.innerHTML='<div id="wx-widget"></div><div id="wx-alerts" style="display:none;margin-bottom:4px"></div><div id="disease-risk"></div>'+onboard;
+    v.innerHTML=syncWarnHtml()+'<div id="wx-widget"></div><div id="wx-alerts" style="display:none;margin-bottom:4px"></div><div id="disease-risk"></div>'+onboard;
     loadWx(v);return;
   }
   let dynCount=0;plots.forEach((r,i)=>dynCount+=getDyn(i).length);
@@ -4724,7 +4758,7 @@ function renderDash(){
     .filter(x=>x.age>=0&&x.d>0&&x.d<=30).sort((a,b)=>a.d-b.d);
   let up=upcoming.length?'<div class="card">'+upcoming.map(x=>'<div class="rec"><span class="rd">'+x.d+'天</span><span class="rt"><b>'+x.r.plot+' '+x.r.crop+'</b> 預計 '+md(x.hs)+' 開始採收</span></div>').join("")+'</div>':'';
 
-  v.innerHTML=kpi+
+  v.innerHTML=syncWarnHtml()+kpi+
     '<div class="sec-h"><h3>各田區生育進度</h3><span>點卡片看詳情與紀錄</span></div>'+cards+
     (up?'<div class="sec-h"><h3>30 天內即將採收</h3></div>'+up:'')+
     '<div class="foot">用藥一律查植保系統合法登記藥並守安全採收期。數值為示範，請經台中區農業改良場校正。</div>';
@@ -7445,7 +7479,7 @@ function renderTools(){
     const res=v.querySelector("#sy-res");
     if(!confirm("將以雲端資料覆蓋本機現有資料，確定下載？"))return;
     res.innerHTML='<div class="info">下載中…</div>';
-    try{const ts=await cloudPull();_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;
+    try{const ts=(await cloudPull()).at;_lastPushSnap=JSON.stringify(snapshot());_syncReady=true;
       res.innerHTML='<div class="info">✓ 已從雲端下載（'+(ts?new Date(ts).toLocaleString():"")+'）。回總覽查看。</div>';}
     catch(e){res.innerHTML='<div class="info" style="color:var(--warn)">下載失敗：'+e.message+'</div>';}
   };

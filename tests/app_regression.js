@@ -1,8 +1,9 @@
-// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊）
+// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊、雲端同步對帳）
 //
-// 執行（第一次要裝 Playwright，不寫進 package.json）：
-//   npm i --no-save playwright && npx playwright install chromium
+// 執行（第一次要裝 Playwright，不寫進 package.json；版本與 .github/workflows/test.yml 一致）：
+//   npm i --no-save playwright@1.63.0 && npx playwright install chromium
 //   node tests/app_regression.js
+// GitHub 上每次 push／PR 會自動跑（.github/workflows/test.yml）。
 //
 // 自己開一個本機 static server 服務 app/，略過登入鎖（sessionStorage farm-unlocked），
 // 測試資料的日期都以「今天」為基準，哪天跑結果都一樣。
@@ -51,7 +52,8 @@ function seed() {
   await new Promise(r => server.listen(0, r));
   const url = "http://localhost:" + server.address().port + "/index.html";
   const b = await chromium.launch();
-  const ctx = await b.newContext({ viewport: { width: 420, height: 900 }, acceptDownloads: true, serviceWorkers: "block" });
+  // 固定台灣時區：使用者在台灣，日期計算的 bug（UTC 與 UTC+8 差一天）要在這個時區才測得出來
+  const ctx = await b.newContext({ viewport: { width: 420, height: 900 }, acceptDownloads: true, serviceWorkers: "block", timezoneId: "Asia/Taipei" });
   // 外部服務一律擋掉，測試結果不受網路影響（需要時各段用 pg.route 模擬，page route 優先）
   await ctx.route(/api\.open-meteo\.com|gstatic\.com/, r => r.abort());
   const pg = await ctx.newPage();
@@ -195,6 +197,58 @@ function seed() {
   ok((await autoN()) === 91, "拉過雲端（_syncReady）之後才補");
   await pg.unroute(/api\.open-meteo\.com/);
   await pg.evaluate(() => localStorage.removeItem("farm-sync"));
+
+  // 8) 雲端同步對帳（假 Firebase：雲端資料放在 localStorage "__cloud"，"__down" = 連不上）
+  const ctx2 = await b.newContext({ serviceWorkers: "block", timezoneId: "Asia/Taipei" });
+  await ctx2.route(/api\.open-meteo\.com|gstatic\.com/, r => r.abort());
+  const sp = await ctx2.newPage(), dialogs = [];
+  sp.on("pageerror", e => errs.push(e.message));
+  sp.on("dialog", d => { dialogs.push(d.message()); d.accept(); });
+  await sp.addInitScript(() => { sessionStorage.setItem("farm-unlocked", "1");
+    const cloud = { get: () => JSON.parse(localStorage.getItem("__cloud") || "null"), set: d => localStorage.setItem("__cloud", JSON.stringify(d)) };
+    const down = () => { if (localStorage.getItem("__down")) throw new Error("Failed to get document because the client is offline."); };
+    const ref = { get: async () => { down(); const d = cloud.get(); return { exists: !!d, data: () => d }; } };
+    const user = { email: "me@x", displayName: "me", getIdToken: async () => "t" };
+    window.firebase = { apps: [1], initializeApp() {},
+      auth() { return { currentUser: user, onAuthStateChanged(cb) { setTimeout(() => cb(user)); return () => {}; }, signOut() {} }; },
+      firestore() { return { collection: () => ({ doc: () => ref }), runTransaction: async fn => { down(); await fn({ get: r => r.get(), set: (r, d) => cloud.set(JSON.parse(JSON.stringify(d))) }); } }; } }; });
+  await sp.goto(url);
+  // 狀態：上次同步在 T0（雲端＝本機＝一塊沒紀錄的田）；opts 決定之後誰改了什麼
+  const syncCase = async (o) => { dialogs.length = 0;
+    // 先停掉舊頁面的自動同步：reload 時舊頁面會在 visibilitychange 用剛換上的測試資料同步一次
+    await sp.evaluate(o => { _syncReady = false; _pullTry = Date.now(); localStorage.clear(); const T0 = 1000, plots = [{ plot: "A區", crop: "牛番茄", plants: 100, date: "2026-10-01", records: [] }];
+      localStorage.setItem("farm-plots-v2", JSON.stringify(plots));
+      const h = _hash(JSON.stringify(snapshot()));
+      const cloudPlots = JSON.parse(JSON.stringify(plots));
+      if (o.cloudEdit) cloudPlots[0].records.push({ type: "harv", date: "2026-12-08", qty: 11 });
+      localStorage.setItem("__cloud", JSON.stringify({ plots: cloudPlots, updatedAt: o.cloudEdit ? 2000 : T0 }));
+      if (o.localEdit) { plots[0].records.push({ type: "harv", date: "2026-12-09", qty: 33 }); localStorage.setItem("farm-plots-v2", JSON.stringify(plots)); }
+      localStorage.setItem("farm-sync", JSON.stringify(Object.assign({ auto: true, config: { projectId: "t" }, code: "c", lastSync: T0, lastHash: h }, o.sync || {})));
+      localStorage.setItem("farm-auth-email", "me@x"); if (o.down) localStorage.setItem("__down", "1"); }, o);
+    await sp.reload(); await sp.waitForTimeout(700);
+    return sp.evaluate(() => ({ local: load()[0].records.map(r => r.qty).join(), cloud: JSON.parse(localStorage.getItem("__cloud")).plots[0].records.map(r => r.qty).join(),
+      cloudAt: JSON.parse(localStorage.getItem("__cloud")).updatedAt, backup: !!localStorage.getItem("farm-sync-backup"), sync: loadSync(),
+      warn: (document.querySelector("#view-dash .sync-warn") || {}).innerText || "" })); };
+  let sc = await syncCase({ localEdit: true });
+  ok(sc.local === "33" && sc.cloud === "33" && sc.cloudAt > 1000 && !dialogs.length, "離線時記的採收：重開後上傳，不被雲端舊資料蓋掉：" + JSON.stringify({ l: sc.local, c: sc.cloud }));
+  sc = await syncCase({ cloudEdit: true });
+  ok(sc.local === "11" && !dialogs.length, "別台改了雲端、這台沒改 → 靜默載入雲端版");
+  sc = await syncCase({ cloudEdit: true, localEdit: true });
+  ok(sc.local === "11" && sc.backup && dialogs.some(m => m.includes("已另存")), "兩邊都改了 → 載入雲端版、這台的修改另存並提醒");
+  sc = await syncCase({});
+  ok(sc.cloudAt === 1000 && !sc.sync.err && sc.sync.okAt > 0 && !sc.warn, "兩邊都沒改 → 不上傳、記下成功時間、沒有警告");
+  sc = await syncCase({ localEdit: true, down: true, sync: { okAt: Date.now() - 2 * 86400000 } });
+  ok(sc.sync.err && sc.warn.includes("2 天沒成功") && sc.warn.includes("offline"), "連不上且超過一天沒成功 → 總覽顯示警告與原因：" + sc.warn.slice(0, 40));
+  sc = await syncCase({ down: true, sync: { okAt: Date.now() - 3600000 } });
+  ok(sc.sync.err && !sc.warn, "連不上但一天內成功過 → 不警告（山上常沒訊號）");
+  // 開啟時沒網路 → 之後自動重試對帳、上傳，警告消失
+  await syncCase({ localEdit: true, down: true, sync: { okAt: Date.now() - 2 * 86400000 } });
+  await sp.evaluate(() => { localStorage.removeItem("__down"); _pullTry = 0; autoSyncTick(); }); await sp.waitForTimeout(500);
+  const rt = await sp.evaluate(() => ({ cloud: JSON.parse(localStorage.getItem("__cloud")).plots[0].records.length, err: loadSync().err, warn: !!document.querySelector("#view-dash .sync-warn") }));
+  ok(rt.cloud === 1 && !rt.err && !rt.warn, "恢復連線後自動重試：上傳成功、警告消失");
+  sc = await syncCase({ sync: { bytes: 900000 } });
+  ok(sc.warn.includes("86%"), "雲端資料超過上限 80% → 提醒先備份、刪舊季別");
+  await ctx2.close();
 
   ok(errs.length === 0, "沒有 JS 錯誤 " + (errs.length ? JSON.stringify(errs) : ""));
   await b.close(); server.close();
