@@ -1639,6 +1639,14 @@ async function fillWeatherGaps(){
   if(n)saveWeather(all);
   return n;
 }
+// 每天第一次開啟自動補一次。開了雲端同步就等先拉過雲端（否則補的會被雲端蓋掉、或和別台誤判衝突）；
+// 失敗（離線）就清掉標記，下次開啟再試。標記只存本機，不同步。
+function autoFillWeather(){
+  const k="farm-wx-autofill",d=fmtD(today()),s=loadSync();
+  if(localStorage.getItem(k)===d||(s.auto&&s.config&&s.code&&!_syncReady))return;
+  try{localStorage.setItem(k,d);}catch(_){return;}
+  fillWeatherGaps().catch(()=>localStorage.removeItem(k));
+}
 function wxAlerts(wx){
   const hints=[];const d=wx.daily||{};
   const rain1=d.precipitation_probability_max?d.precipitation_probability_max[1]:0;
@@ -5381,7 +5389,8 @@ function gddForecast(r){
   const fixed=addD(parseD(r.date),c.grow);
   if(!(rate>0.3))return {status:"cold",fixed,acc:Math.round(acc),req:Math.round(req.gdd)};
   const left=Math.max(0,Math.ceil((req.gdd-acc)/rate));const pred=addD(today(),left);
-  return {status:"ok",pred,fixed,diff:Math.round((pred-fixed)/DAY),n:req.n,acc:Math.round(acc),req:Math.round(req.gdd),rate:Math.round(rate*10)/10,pct:Math.min(100,Math.round(acc/req.gdd*100))};
+  const mixed=sr.rows.some(x=>x.src==="auto")&&sr.rows.some(x=>x.src!=="auto");   // 手動與自動補的混用
+  return {status:"ok",pred,fixed,diff:Math.round((pred-fixed)/DAY),n:req.n,acc:Math.round(acc),req:Math.round(req.gdd),rate:Math.round(rate*10)/10,pct:Math.min(100,Math.round(acc/req.gdd*100)),mixed};
 }
 // 田區頁：天氣紀錄不夠時，直接補齊後重繪
 function gddFillFromPlot(btn){btn.disabled=true;btn.textContent="補齊中…";
@@ -5395,6 +5404,7 @@ function renderGddForecast(r){
   const d=f.diff;const cmp=d===0?"和一般天數差不多":d>0?"比一般天數（"+md(f.fixed)+"）<b>晚 "+d+" 天</b>":"比一般天數（"+md(f.fixed)+"）<b>早 "+(-d)+" 天</b>";
   return '<div class="card gdd-fc"><b>🌡️ 依你記錄的溫度，預估 '+md(f.pred)+' 開始採收</b>'+
     '<div style="font-size:.82rem;margin-top:4px">'+cmp+'。目前累積 '+f.acc+' / 約需 '+f.req+' 度日（'+f.pct+'%），最近每天約 +'+f.rate+'。</div>'+
+    (f.mixed?'<div class="note" style="margin:4px 0 0;color:var(--warn)">⚠️ 這季的天氣有你手動記的、也有自動補的戶外氣溫。如果手動記的是溫室內溫度，這個日期會偏差：溫室內溫度要嘛每天記，要嘛都不記。</div>':'')+
     '<div class="note" style="margin:4px 0 0">依你 '+f.n+' 季的實際紀錄校正；天氣持續記錄才會準。契作供貨、用藥安全期請以這個日期為準再預留幾天。</div></div>';
 }
 function renderProfitCard(r){
@@ -6772,7 +6782,7 @@ function renderTools(){
     '</div>'+
     '<div id="mp-chart"><p class="note" style="margin:0;color:var(--ink-soft)">點選上方作物查看行情統計圖</p></div>'+
     '</div>'+
-    '<h2 style="margin-top:22px">🌡️ 氣候記錄站</h2><p class="note">每天記錄最高/最低溫、濕度與降雨量。系統自動計算各田區積熱（GDD）進度，並在連續高濕時提示病害風險。</p>'+
+    '<h2 style="margin-top:22px">🌡️ 氣候記錄站</h2><p class="note">不用每天記：App 每天會自動補上沒記到的日子（Open-Meteo 戶外氣溫）。要記溫室內溫度就每天都記，混著用會讓積熱預估不準。系統自動計算各田區積熱（GDD）進度，並在連續高濕時提示病害風險。</p>'+
     '<div class="card">'+
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">'+
     '<div><label class="f">日期</label><input class="t" type="date" id="wx-date"></div>'+
@@ -6782,7 +6792,7 @@ function renderTools(){
     '<div style="grid-column:span 2"><label class="f">降雨量 (mm)（無降雨填 0）</label><input class="t" type="number" id="wx-rain" placeholder="0" step="0.5"></div>'+
     '</div>'+
     '<button class="btn" id="wx-save">📝 記錄今日氣候</button>'+
-    '<button class="btn sec" id="wx-fill" style="margin-top:8px">☁️ 自動補齊缺漏天數（近 92 天）</button>'+
+    '<button class="btn sec" id="wx-fill" style="margin-top:8px">☁️ 立即補齊缺漏天數（近 92 天）</button>'+
     '<p class="note" id="wx-fill-res" style="margin:6px 0 0">沒記到的日子用 Open-Meteo 戶外氣溫補上（標「自動」），不會蓋掉你自己記的。</p>'+
     '<div id="wx-result" style="margin-top:12px"></div>'+
     '</div>'+
@@ -8585,7 +8595,7 @@ async function googleSignOut(){
           if(!allowed)localStorage.setItem(_AUTH_EMAIL,user.email);
           sessionStorage.setItem(_SESS_KEY,'1');
           document.getElementById('lock-screen').style.display='none';
-          startupPull();
+          startupPull().then(autoFillWeather);
           var ui=document.getElementById('gauth-status');if(ui)ui.textContent='已登入：'+user.displayName+' ('+user.email+')';
           var gb2=document.getElementById('lock-google-btn');if(gb2){gb2.disabled=false;gb2.style.opacity='1';}
         }else{
@@ -8698,8 +8708,8 @@ const APP_VERSION="OMO-v3 · 0722";
 const t=today();document.getElementById("hd-date").textContent=md(t)+"（"+"日一二三四五六"[t.getDay()]+"）";
 (function(){const hd=document.querySelector("header");const set=()=>document.documentElement.style.setProperty("--hdr-h",(hd?hd.offsetHeight:52)+"px");set();window.addEventListener("resize",set);})();
 renderDash();
-// 啟動時：若開了自動同步，先從雲端拉取最新，再重繪
-startupPull();
+// 啟動時：若開了自動同步，先從雲端拉取最新，再重繪；之後補齊天氣
+startupPull().then(autoFillWeather);
 setInterval(autoSyncTick,15000);
 window.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")autoSyncTick();});
 

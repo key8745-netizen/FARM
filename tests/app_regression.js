@@ -52,6 +52,8 @@ function seed() {
   const url = "http://localhost:" + server.address().port + "/index.html";
   const b = await chromium.launch();
   const ctx = await b.newContext({ viewport: { width: 420, height: 900 }, acceptDownloads: true, serviceWorkers: "block" });
+  // 外部服務一律擋掉，測試結果不受網路影響（需要時各段用 pg.route 模擬，page route 優先）
+  await ctx.route(/api\.open-meteo\.com|gstatic\.com/, r => r.abort());
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", e => errs.push(e.message));
@@ -155,6 +157,7 @@ function seed() {
     return { auto: w.filter(x => x.src === "auto").length, m1: g(-1).tmax, m1src: g(-1).src || "", d5: !!g(-5), d0: !!g(0), rain: g(-10).rain }; });
   ok(wf.auto === 35 && wf.m1 === 25 && !wf.m1src && !wf.d5 && !wf.d0 && wf.rain === 3.2, "只補缺的 35 天，手動紀錄不被蓋、今天與缺值不補：" + JSON.stringify(wf));
   ok((await pg.locator("#view-plots .prog-l").first().innerText()).includes("積熱估 " + await mdOf(53)), "補齊後田區頁首出現積熱預估日");
+  ok((await pg.locator(".gdd-fc").innerText()).includes("手動記的、也有自動補的"), "本季手動與自動混用 → 提醒溫室內溫度會偏差");
   ok((await pg.evaluate(() => cleanWeather([{ date: "2026-12-02", tmax: 1, tmin: 0, src: "auto" }, { date: "2026-12-03", tmax: 1, tmin: 0, src: "x" }]).map(x => x.src || "-").join())) === "auto,-",
     "同步／還原保留 src:auto，其他 src 丟棄");
   await pg.evaluate(() => go("tools")); await pg.waitForTimeout(200);
@@ -171,6 +174,27 @@ function seed() {
     saveWeather(w); window._wxRefresh(); const res = document.querySelector("#wx-result");
     return { first: res.querySelector("tbody td").textContent, hot: res.innerText.includes("近7天高溫") }; });
   ok(wt.first === (await pg.evaluate(() => fmtD(today()).slice(5))) && wt.hot, "紀錄表最新在上、高溫警示用最近 7 天：" + JSON.stringify(wt));
+
+  // 7) 每天第一次開啟自動補齊：一天一次、失敗清標記下次再試、開了雲端同步但還沒拉過雲端就不補
+  const autoN = () => pg.evaluate(() => loadWeather().filter(x => x.src === "auto").length);
+  const mark = () => pg.evaluate(() => localStorage.getItem("farm-wx-autofill"));
+  const reopen = async (prep) => { await pg.evaluate(prep); await pg.reload(); await pg.waitForTimeout(500); };
+  await pg.route(/api\.open-meteo\.com/, r => r.request().url().includes("past_days=92") ? r.fulfill({ json: om }) : r.abort());
+  await reopen(() => { localStorage.setItem("farm-weather", "[]"); localStorage.removeItem("farm-wx-autofill"); });
+  const a7 = await autoN();
+  ok(a7 === 91 && (await mark()) === await pg.evaluate(() => fmtD(today())), "開啟 App 自動補齊（92 天扣掉缺值 1 天）並記下今天已補：" + a7);
+  await reopen(() => saveWeather(loadWeather().slice(1)));
+  ok((await autoN()) === 90, "同一天再開不重複補");
+  await pg.unroute(/api\.open-meteo\.com/);
+  await reopen(() => localStorage.removeItem("farm-wx-autofill"));
+  ok((await mark()) === null, "補齊失敗 → 清掉標記，下次開啟再試");
+  await pg.route(/api\.open-meteo\.com/, r => r.request().url().includes("past_days=92") ? r.fulfill({ json: om }) : r.abort());
+  await reopen(() => { localStorage.setItem("farm-sync", JSON.stringify({ auto: true, config: { projectId: "t" }, code: "t" })); localStorage.setItem("farm-weather", "[]"); });
+  ok((await autoN()) === 0 && (await mark()) === null, "開了雲端同步、還沒拉過雲端 → 不補（避免被蓋掉或誤判衝突）");
+  await pg.evaluate(() => { _syncReady = true; autoFillWeather(); }); await pg.waitForTimeout(300);
+  ok((await autoN()) === 91, "拉過雲端（_syncReady）之後才補");
+  await pg.unroute(/api\.open-meteo\.com/);
+  await pg.evaluate(() => localStorage.removeItem("farm-sync"));
 
   ok(errs.length === 0, "沒有 JS 錯誤 " + (errs.length ? JSON.stringify(errs) : ""));
   await b.close(); server.close();
