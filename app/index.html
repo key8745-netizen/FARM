@@ -1498,10 +1498,13 @@ function phiLock(rec){// 用藥安全採收期鎖定
 const PESTICIDE_SYS_URL="https://pesticide.baphiq.gov.tw";
 const _dDays=(a,b)=>Math.round((b-a)/DAY);
 // 評估「某天噴這支藥」對這塊田採收的影響
+// 預計開採日：有自己天氣紀錄校正的積熱預估時用它，否則用一般天數
+function harvStartOf(rec){const c=CROPS[rec.crop];if(!c)return null;const f=typeof gddForecast==="function"?gddForecast(rec):null;
+  return f&&f.status==="ok"?f.pred:addD(parseD(rec.date),c.grow);}
 function phiAdvice(rec,sprayDateStr,phiDays){
   const c=CROPS[rec.crop];phiDays=+phiDays;if(!c||!(phiDays>0)||!sprayDateStr)return null;
   const spray=parseD(sprayDateStr),safe=addD(spray,phiDays);
-  const hs=addD(parseD(rec.date),c.grow),he=addD(hs,c.dur);
+  const hs=harvStartOf(rec),he=addD(hs,c.dur);
   let lv,msg;
   if(spray>=hs&&spray<=he){lv="danger";msg="⛔ 這塊田<b>正在採收期</b>！噴藥後到 <b>"+md(safe)+"</b> 前（"+phiDays+" 天）都不能採收，這段期間成熟的果實可能過熟、損失。<br>建議：<b>先把成熟、快成熟的果實採完再噴</b>，或改用安全期較短的藥。";}
   else if(spray<hs&&safe>hs){lv="warn";msg="⚠️ 預計 <b>"+md(hs)+"</b> 開始採收，但安全期到 <b>"+md(safe)+"</b>，開採後頭 <b>"+_dDays(hs,safe)+" 天</b>不能採。";}
@@ -1546,7 +1549,7 @@ function aiSprayCheckHtml(rec,g){
   const pests=_pestForCrop(rec.crop);
   const targets=[...new Set(pests.map(p=>p.target))].filter(t=>t.split(/[（）()]/).filter(Boolean).some(k=>txt.includes(k)));
   const now=fmtD(today());const c=CROPS[rec.crop];const lock=phiLock(rec);
-  const hs=c?addD(parseD(rec.date),c.grow):null,he=hs?addD(hs,c.dur):null,t=today();
+  const hs=c?harvStartOf(rec):null,he=hs?addD(hs,c.dur):null,t=today();
   let st=hs?(t>=hs&&t<=he?"這塊田<b>正在採收期</b>，任何用藥都會讓接下來幾天不能採收。":t<hs?"距預計開採（"+md(hs)+"）還有 "+_dDays(t,hs)+" 天。":"本季採收期已結束。"):"";
   if(lock)st+="<br>⛔ 目前已在禁採期，到 <b>"+md(lock)+"</b> 才能採。";
   let h='<div style="margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:10px;font-size:.82rem;line-height:1.6">'+
@@ -5577,7 +5580,7 @@ function getMonthEvents(year,month){
         addEv(fmtD(d),{plot:r.plot,desc:(RTYPES[rec.type]||{t:rec.type}).t,cls:TYPE_COL[rec.type]||'var(--accent)',icon:CAL_ICONS[rec.type]||'📝',src:'rec'});
     });
     // 採收期範圍
-    const hS=addD(pD,c.grow),hE=addD(pD,c.grow+c.dur);
+    const hS=harvStartOf(r),hE=addD(hS,c.dur);
     harvRanges.push({s:hS,e:hE,plot:r.plot});
     if(hS.getFullYear()===year&&hS.getMonth()===month)
       addEv(fmtD(hS),{plot:r.plot,desc:'採收期開始',cls:'var(--harv)',icon:'🍅',src:'sch'});
