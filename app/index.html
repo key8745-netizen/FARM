@@ -4722,7 +4722,7 @@ function renderDash(){
       '<div style="font-size:.8rem;color:var(--ink-soft);margin-top:11px;padding-top:8px;border-top:1px solid var(--line)">👇 準備好後，點下方「🌱 田區」→「＋ 新增田區」，系統就開始每天引導你了！</div>'+
       '<div class="guide-tip" style="margin-top:8px">💡 加入田區後，每次開啟 App，「今日行動清單」會根據天氣、生育天數與田區狀態，告訴你今天最重要的3件事，並說明原因和做法。</div>'+
       '</div>';
-    v.innerHTML=syncWarnHtml()+'<div id="wx-widget"></div><div id="wx-alerts" style="display:none;margin-bottom:4px"></div><div id="disease-risk"></div>'+onboard;
+    v.innerHTML=syncWarnHtml()+diagWarnHtml()+'<div id="wx-widget"></div><div id="wx-alerts" style="display:none;margin-bottom:4px"></div><div id="disease-risk"></div>'+onboard;
     loadWx(v);return;
   }
   let dynCount=0;plots.forEach((r,i)=>dynCount+=getDyn(i).length);
@@ -4758,7 +4758,7 @@ function renderDash(){
     .filter(x=>x.age>=0&&x.d>0&&x.d<=30).sort((a,b)=>a.d-b.d);
   let up=upcoming.length?'<div class="card">'+upcoming.map(x=>'<div class="rec"><span class="rd">'+x.d+'天</span><span class="rt"><b>'+x.r.plot+' '+x.r.crop+'</b> 預計 '+md(x.hs)+' 開始採收</span></div>').join("")+'</div>':'';
 
-  v.innerHTML=syncWarnHtml()+kpi+
+  v.innerHTML=syncWarnHtml()+diagWarnHtml()+kpi+
     '<div class="sec-h"><h3>各田區生育進度</h3><span>點卡片看詳情與紀錄</span></div>'+cards+
     (up?'<div class="sec-h"><h3>30 天內即將採收</h3></div>'+up:'')+
     '<div class="foot">用藥一律查植保系統合法登記藥並守安全採收期。數值為示範，請經台中區農業改良場校正。</div>';
@@ -6224,11 +6224,23 @@ async function diagForPlot(r){const k=plotKey(r);return (await diagAll()).filter
 async function diagSave(entry){
   entry.id=entry.id||("d"+Date.now()+Math.random().toString(36).slice(2,7));
   entry.at=entry.at||new Date().toISOString();
-  await diagPut(entry);
+  await diagPut(entry);diagMarkDirty();
   // 請瀏覽器不要在空間緊張時自動清掉這份資料
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(_){}
   return entry;
 }
+// 診斷紀錄（含照片）太大不能雲端同步，只存在這支手機：記下「最早一筆還沒匯出的變更」時間，超過 7 天在總覽提醒
+const DIAG_DIRTY="farm-diag-unexported",DIAG_EXPORTED="farm-diag-exported-at";
+const _lsGet=k=>{try{return localStorage.getItem(k);}catch(_){return null;}};
+function diagMarkDirty(at){try{if(!localStorage.getItem(DIAG_DIRTY))localStorage.setItem(DIAG_DIRTY,String(at||Date.now()));}catch(_){}}
+// 這個提醒上線前就有的紀錄：從沒匯出過 → 以最早一筆的時間算
+function diagDirtyInit(){if(_lsGet(DIAG_DIRTY)||_lsGet(DIAG_EXPORTED))return;
+  diagAll().then(a=>{if(a.length){diagMarkDirty(Date.parse(a[a.length-1].at)||Date.now());if(curView()==="dash")renderDash();}}).catch(()=>{});}
+function diagWarnHtml(){const t=+_lsGet(DIAG_DIRTY)||0;if(!t||Date.now()-t<7*DAY)return "";
+  return '<div class="card diag-warn" style="background:var(--grow-bg);font-size:.86rem">📒 AI 診斷紀錄（含照片）已經 <b>'+Math.floor((Date.now()-t)/DAY)+' 天</b>沒匯出備份。照片只存在這支手機，手機遺失或清除資料就沒了。'+
+    '<button class="btn sec" style="margin-top:8px" onclick="diagExportFromDash(this)">⬇ 立即匯出（存到雲端硬碟或電腦）</button></div>';}
+async function diagExportFromDash(btn){btn.disabled=true;try{await diagExport();renderDash();}
+  catch(e){if(!_lsGet(DIAG_DIRTY))renderDash();else{btn.disabled=false;btn.textContent="匯出失敗："+e.message;}}}   // 紀錄都刪光了 → 提醒自動消失
 const diagPending=e=>!e.confirmed;
 // 待確認且超過 3 天的筆數（提醒補填）
 async function diagPendingCount(r){try{const cut=Date.now()-3*DAY;return (await diagForPlot(r)).filter(e=>diagPending(e)&&Date.parse(e.at)<cut).length;}catch(_){return 0;}}
@@ -6293,17 +6305,18 @@ async function diagDetailModal(id){
     const cause=$("dc-cause").value.trim();
     if(!cause){$("dc-msg").style.color="var(--warn)";$("dc-msg").textContent="請至少填寫「實際病因」（不確定可填「仍不確定」）";return;}
     e.confirmed={cause,source:$("dc-src").value,aiVerdict:$("dc-ai").value,treatment:$("dc-treat").value.trim(),outcome:$("dc-out").value,note:$("dc-note").value.trim(),at:new Date().toISOString()};
-    try{await diagPut(e);$("dc-msg").style.color="var(--accent)";$("dc-msg").textContent="✓ 已儲存";setTimeout(()=>diagListModal(),500);}
+    try{await diagPut(e);diagMarkDirty();$("dc-msg").style.color="var(--accent)";$("dc-msg").textContent="✓ 已儲存";setTimeout(()=>diagListModal(),500);}
     catch(err){$("dc-msg").style.color="var(--warn)";$("dc-msg").textContent="儲存失敗："+err.message;}
   };
 }
 
 // 匯出 / 匯入（含照片，JSON 檔）
 async function diagExport(){
-  const all=await diagAll();if(!all.length)throw new Error("還沒有診斷紀錄");
+  const all=await diagAll();if(!all.length){try{localStorage.removeItem(DIAG_DIRTY);}catch(_){}throw new Error("還沒有診斷紀錄");}
   const blob=new Blob([JSON.stringify({app:"farm-diag",version:1,exportedAt:new Date().toISOString(),entries:all})],{type:"application/json"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="farm-diagnosis-"+fmtD(today())+".json";
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+  try{localStorage.removeItem(DIAG_DIRTY);localStorage.setItem(DIAG_EXPORTED,String(Date.now()));}catch(_){}
   return {count:all.length,mb:(blob.size/1048576).toFixed(1)};
 }
 async function diagImport(file){
@@ -8738,12 +8751,13 @@ function plotDetailTabs(){
         bk.onclick=()=>{try{sessionStorage.removeItem("farm-tool");}catch(_){}go("tools");window.scrollTo(0,0);};v.insertBefore(bk,v.firstChild);}}}catch(e){console.error(e);}
     return r;};
 });
-const APP_VERSION="OMO-v3 · 0722";
+const APP_VERSION="OMO-v4 · 1210";   // 上線新版時改這裡（版本・月日），工具頁最下方會顯示
 const t=today();document.getElementById("hd-date").textContent=md(t)+"（"+"日一二三四五六"[t.getDay()]+"）";
 (function(){const hd=document.querySelector("header");const set=()=>document.documentElement.style.setProperty("--hdr-h",(hd?hd.offsetHeight:52)+"px");set();window.addEventListener("resize",set);})();
 renderDash();
 // 啟動時：若開了自動同步，先從雲端拉取最新，再重繪；之後補齊天氣
 startupPull().then(autoFillWeather);
+diagDirtyInit();
 setInterval(autoSyncTick,15000);
 window.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")autoSyncTick();});
 

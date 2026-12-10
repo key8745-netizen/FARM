@@ -1,4 +1,4 @@
-// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊、雲端同步對帳）
+// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊、雲端同步對帳、診斷紀錄備份提醒）
 //
 // 執行（第一次要裝 Playwright，不寫進 package.json；版本與 .github/workflows/test.yml 一致）：
 //   npm i --no-save playwright@1.63.0 && npx playwright install chromium
@@ -249,6 +249,31 @@ function seed() {
   sc = await syncCase({ sync: { bytes: 900000 } });
   ok(sc.warn.includes("86%"), "雲端資料超過上限 80% → 提醒先備份、刪舊季別");
   await ctx2.close();
+
+  // 9) AI 診斷紀錄（含照片，只存在手機）：超過 7 天沒匯出 → 總覽提醒，一鍵匯出後消失
+  const dwarn = () => pg.evaluate(() => { renderDash(); const e = document.querySelector("#view-dash .diag-warn"); return e ? e.innerText : ""; });
+  await reseed();
+  await pg.evaluate(() => diagTx("readwrite", st => { st.clear(); }));   // 不能 deleteDatabase：App 開著連線會卡住
+  await pg.evaluate(async () => { await diagSave({ plotKey: "k", plot: "A區", crop: "牛番茄", at: new Date(Date.now() - 20 * 86400000).toISOString(), images: [] }); });
+  ok(!!(await pg.evaluate(() => localStorage.getItem("farm-diag-unexported"))) && !(await dwarn()), "新增診斷 → 記下未匯出；未滿 7 天不提醒");
+  await pg.evaluate(() => localStorage.setItem("farm-diag-unexported", String(Date.now() - 8 * 86400000)));
+  ok((await dwarn()).includes("8 天"), "超過 7 天沒匯出 → 總覽提醒");
+  const [ddl] = await Promise.all([pg.waitForEvent("download"), pg.evaluate(() => { go("dash"); document.querySelector("#view-dash .diag-warn button").click(); })]);
+  await pg.waitForTimeout(300);
+  ok(/farm-diagnosis-/.test(ddl.suggestedFilename()) && !(await pg.evaluate(() => localStorage.getItem("farm-diag-unexported"))) && !(await dwarn()), "按「立即匯出」→ 下載備份、提醒消失");
+  // 補填確診結果也算新的變更
+  await pg.evaluate(async () => { const id = (await diagAll())[0].id; diagDetailModal(id); });
+  await pg.waitForTimeout(300); await pg.fill("#dc-cause", "晚疫病"); await pg.click("#dc-save"); await pg.waitForTimeout(300);
+  ok(!!(await pg.evaluate(() => localStorage.getItem("farm-diag-unexported"))), "補填確診結果 → 記為未匯出");
+  await pg.evaluate(() => { document.getElementById("modal-root").innerHTML = ""; });
+  // 提醒上線前就有、從沒匯出過的紀錄：開啟時以最早一筆的時間起算
+  await pg.evaluate(() => { localStorage.removeItem("farm-diag-unexported"); localStorage.removeItem("farm-diag-exported-at"); });
+  await pg.reload(); await pg.waitForTimeout(500);
+  ok((await dwarn()).includes("20 天"), "舊紀錄從沒匯出 → 以最早一筆起算（20 天）");
+  // 紀錄全刪光 → 按匯出時提醒自動消失
+  await pg.evaluate(async () => { for (const e of await diagAll()) await diagDel(e.id); go("dash"); document.querySelector("#view-dash .diag-warn button").click(); });
+  await pg.waitForTimeout(300);
+  ok(!(await dwarn()), "紀錄都刪光了 → 提醒消失");
 
   ok(errs.length === 0, "沒有 JS 錯誤 " + (errs.length ? JSON.stringify(errs) : ""));
   await b.close(); server.close();

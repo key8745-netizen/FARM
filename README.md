@@ -4,7 +4,7 @@
 針對**南投縣信義鄉・高冷地溫室介質栽培**、主力作物**牛番茄與彩椒**，並可擴充其他作物。
 
 > 目標使用者：全人工施作、無深厚種植經驗，希望能**完全依靠系統照表操課**。
-> 現階段：**資料收集與系統設計**（下一步進入雛形開發）。
+> 現階段：**App 已上線使用**（`app/index.html`，部署在 Netlify），依實際使用持續改進。
 
 ---
 
@@ -78,12 +78,24 @@
 1. **校正在地參數**：帶著本 repo 的資料，向**台中區農業改良場**（免費諮詢）與**信義鄉農會**確認高冷地牛番茄/彩椒的栽培曆、施肥/灌溉、病蟲害門檻。
 2. **土壤檢測**：取得介質初始 EC/pH/有機質基準線。
 3. **撈歷史行情**：用 `fetch_amis.py` 抓牛番茄、甜椒近 3–5 年資料，建季節模型。
-4. **決定產品形式**：LINE Bot / PWA / 自架開源（farmOS/Tania）— 依「好用省事」與「開源」取捨。
-5. **做 MVP**：先做「作物計算＋每日任務＋行情」三個核心功能。
+4. ~~決定產品形式~~：✅ 已採 PWA（`app/`）。
+5. ~~做 MVP~~：✅ 已完成，見下方。
 
 > 📱 App 已完成（`app/`）：田區管理、每日待辦、每日回報動態調整、黏板 IPM、
 > 用藥/施肥快選、採收分級、契作管理、市場比價（送貨決策＋收入試算）、
 > 產銷履歷匯出、資料備份。**部署上線見 [docs/部署上線指南.md](docs/部署上線指南.md)**。
+
+## 給維護者：程式在哪裡
+
+| 位置 | 內容 |
+|---|---|
+| `app/index.html` | 整個 App（單一檔 PWA，不需 build）；`app/sw.js` 離線快取 |
+| `netlify/functions/` | 伺服器函式：`diagnose`（AI 診斷）、`amis`（行情）、`daily`（日報）、`disease`（病害風險） |
+| `netlify/lib/firebase-auth.js` | 伺服器端 Google 登入驗證（`FIREBASE_PROJECT_ID`、`ALLOWED_EMAILS`） |
+| `tests/app_regression.js` | 回歸測試；每次 push 由 GitHub Actions 自動跑（`.github/workflows/test.yml`），本機跑法見檔案開頭 |
+| `docs/部署上線指南.md`、`docs/雲端同步設定.md` | Netlify 環境變數、Firebase／Firestore 規則設定 |
+
+改 `app/index.html` 後：跑 `node tests/app_regression.js`，並更新檔案裡的 `APP_VERSION`（工具頁最下方會顯示，用來確認手機跑的是哪一版）。
 
 ---
 
