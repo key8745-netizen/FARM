@@ -1,4 +1,4 @@
-// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊、雲端同步對帳、診斷紀錄備份提醒）
+// app/index.html 回歸測試（雲端同步資料、售價通路、季末封存、積熱預估、天氣自動補齊、雲端同步對帳、診斷紀錄備份提醒、函式登入憑證）
 //
 // 執行（第一次要裝 Playwright，不寫進 package.json；版本與 .github/workflows/test.yml 一致）：
 //   npm i --no-save playwright@1.63.0 && npx playwright install chromium
@@ -250,6 +250,22 @@ function seed() {
   ok(sc.warn.includes("登入"), "Google 登入失效（用 PIN 解鎖）超過一天 → 警告同步停擺：" + sc.warn.slice(0, 30));
   sc = await syncCase({ sync: { bytes: 900000 } });
   ok(sc.warn.includes("86%"), "雲端資料超過上限 80% → 提醒先備份、刪舊季別");
+
+  // 10) 行情／日報 function 要附 Google 登入憑證；沒登入就不送出請求
+  const fnSeen = [];
+  await sp.route(/\/\.netlify\/functions\/(amis|daily)$/, r => { const u = r.request().url();
+    fnSeen.push(u.slice(u.lastIndexOf("/") + 1) + "=" + (r.request().headers().authorization || ""));
+    r.fulfill(u.endsWith("/daily") ? { json: { decisions: [], tasks: [], risks: [], weather: {} } } : { status: 403, json: { ok: false, error: "此帳號沒有使用權限" } }); });
+  const mkTry = async () => { await sp.evaluate(() => { go("tools"); document.getElementById("mk-go").click(); }); await sp.waitForTimeout(300);
+    return sp.locator("#mk-res").innerText(); };
+  await sp.reload(); await sp.waitForTimeout(700);
+  let mk = await mkTry();
+  ok(fnSeen.includes("daily=Bearer t") && fnSeen.includes("amis=Bearer t") && mk.includes("此帳號沒有使用權限"),
+    "日報、行情都附上登入憑證；伺服器拒絕時顯示原因：" + JSON.stringify(fnSeen));
+  fnSeen.length = 0;
+  await sp.evaluate(() => localStorage.setItem("__signedout", "1")); await sp.reload(); await sp.waitForTimeout(700);
+  mk = await mkTry();
+  ok(!fnSeen.length && mk.includes("請先用 Google 帳號登入"), "沒登入 → 日報、行情都不送出請求，行情提示先登入：" + JSON.stringify(fnSeen));
   await ctx2.close();
 
   // 9) AI 診斷紀錄（含照片，只存在手機）：超過 7 天沒匯出 → 總覽提醒，一鍵匯出後消失

@@ -15,6 +15,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - run: node tests/functions_auth.js
       # 固定版本，避免 Playwright 改版讓測試無故壞掉；要升級時改這裡
       - run: npm i --no-save playwright@1.63.0
       - run: npx playwright install --with-deps chromium

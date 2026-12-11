@@ -1,6 +1,8 @@
 // 病害風險 + 農事決策引擎 — 信義鄉溫室版（完全自包含）
 // 資料邏輯參考 github.com/r91628120/ai-agriculture-core（MIT），已本地化獨立維護。
 
+const { requireOwner } = require('../lib/firebase-auth');
+
 const WX_LAT = 23.40;
 const WX_LON  = 120.85;
 
@@ -295,6 +297,15 @@ exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers, body: '' };
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
+  }
+  // 只有授權的 Google 帳號能呼叫（錯誤回應不帶 public 快取標頭）
+  const gate = await requireOwner(event);
+  if (!gate.ok) {
+    return {
+      statusCode: gate.status,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error: gate.error }),
+    };
   }
 
   try {

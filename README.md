@@ -93,9 +93,12 @@
 | `netlify/functions/` | 伺服器函式：`diagnose`（AI 診斷）、`amis`（行情）、`daily`（日報）、`disease`（病害風險） |
 | `netlify/lib/firebase-auth.js` | 伺服器端 Google 登入驗證（`FIREBASE_PROJECT_ID`、`ALLOWED_EMAILS`） |
 | `tests/app_regression.js` | 回歸測試；每次 push 由 GitHub Actions 自動跑（`.github/workflows/test.yml`），本機跑法見檔案開頭 |
+| `tests/functions_auth.js` | 伺服器函式登入驗證測試（純 Node、不連網）：`node tests/functions_auth.js` |
 | `docs/部署上線指南.md`、`docs/雲端同步設定.md` | Netlify 環境變數、Firebase／Firestore 規則設定 |
 
 改 `app/index.html` 後：跑 `node tests/app_regression.js`，並更新檔案裡的 `APP_VERSION`（工具頁最下方會顯示，用來確認手機跑的是哪一版）。
+
+改 `netlify/functions/` 後：跑 `node tests/functions_auth.js`。每支函式都要在 handler 開頭呼叫 `requireOwner(event)`（新增函式也要加進這個測試的清單）；前端呼叫用 `postFn(name, body)`，它會附上 Google 登入憑證。
 
 ---
 

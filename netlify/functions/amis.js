@@ -20,6 +20,8 @@
 
 'use strict';
 
+const { requireOwner } = require('../lib/firebase-auth');
+
 const UPSTREAM_BASE = 'https://data.moa.gov.tw/api/v1/AgriProductsTransType/';
 const TIMEOUT_MS = 12000;
 const MAX_PAGES = 40; // 保護：單次查詢最多抓 40 頁
@@ -121,6 +123,15 @@ function aggregateByMonth(rows) {
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'Method Not Allowed' };
+  }
+  // 只有授權的 Google 帳號能呼叫（避免被拿去當公開代理）
+  const gate = await requireOwner(event);
+  if (!gate.ok) {
+    return {
+      statusCode: gate.status,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error: gate.error }),
+    };
   }
 
   let crop, start, end, monthly;

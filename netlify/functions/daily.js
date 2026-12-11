@@ -4,6 +4,8 @@
 //                       inPHI,phiEndStr,ecLastDays,ipmLastDays,sprayLastDays,isDone}] }
 // 回傳：{ weather, weatherTomorrow, decisions, risks, tasks }
 
+const { requireOwner } = require('../lib/firebase-auth');
+
 const WX_LAT = 23.40;
 const WX_LON  = 120.85;
 
@@ -381,6 +383,15 @@ exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers, body: '' };
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
+  }
+  // 只有授權的 Google 帳號能呼叫（錯誤回應不帶 public 快取標頭）
+  const gate = await requireOwner(event);
+  if (!gate.ok) {
+    return {
+      statusCode: gate.status,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error: gate.error }),
+    };
   }
 
   try {

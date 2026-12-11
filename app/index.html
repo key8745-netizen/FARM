@@ -1441,6 +1441,13 @@ async function fbAuthUser(){const s=loadSync();if(!s.config)return null;
 async function authHeaders(){const u=await fbAuthUser();
   if(!u)throw new Error("請先用 Google 帳號登入（工具 → 帳號安全）");
   return {Authorization:"Bearer "+await u.getIdToken()};}
+// 呼叫 amis／daily 等需要登入的 function：回傳 JSON；失敗時丟出伺服器給的錯誤訊息
+async function postFn(name,body){
+  const r=await fetch("/.netlify/functions/"+name,{method:"POST",headers:Object.assign({"Content-Type":"application/json"},await authHeaders()),body:JSON.stringify(body)});
+  const tx=await r.text();let d=null;try{d=JSON.parse(tx);}catch(_){}
+  if(!r.ok)throw new Error((d&&d.error)||("伺服器回應 "+r.status+"："+tx.slice(0,80)));
+  if(!d)throw new Error("伺服器回應格式錯誤");
+  return d;}
 async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("尚未設定雲端同步");
   const u=await fbAuthUser();if(!u){const e=new Error("請先用 Google 帳號登入才能同步");e.code="no-auth";throw e;}
   return window.firebase.firestore();}
@@ -1765,18 +1772,12 @@ function loadWx(container){
           sprayLastDays:daysSinceType(rec,'spray'),
         };
       });
-      const resp=await fetch('/.netlify/functions/daily',{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({plots:plotSummaries})
-      });
-      if(resp.ok){
-        const data=await resp.json();
-        _dailyData=data;
-        dr.innerHTML=renderDecisions(data.decisions,data.weather)+
-          renderDailyTasks(data.tasks)+
-          renderDiseaseRisk(data.risks,data.weather);
-      }
-    }catch(e){/* 離線 / 本機開發時靜默忽略 */}
+      const data=await postFn('daily',{plots:plotSummaries});
+      _dailyData=data;
+      dr.innerHTML=renderDecisions(data.decisions,data.weather)+
+        renderDailyTasks(data.tasks)+
+        renderDiseaseRisk(data.risks,data.weather);
+    }catch(e){/* 離線 / 未登入 / 本機開發時靜默忽略 */}
   })();
 }
 function renderDecisions(decs,wx){
@@ -4617,11 +4618,7 @@ async function loadAmisWidget(container,harvestingCrops){
     const crop=AMIS_NAME[appCrop]||appCrop;
     try{
       const end=today();const start=addD(end,-6);
-      const r=await fetch('/.netlify/functions/amis',{method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({crop,start:fmtD(start),end:fmtD(end)})});
-      if(!r.ok)continue;
-      const d=await r.json();
+      const d=await postFn('amis',{crop,start:fmtD(start),end:fmtD(end)});
       if(d.markets&&d.markets.length)results.push({appCrop,markets:d.markets});
     }catch(e){continue;}
   }
@@ -6662,7 +6659,7 @@ function renderTools(){
     '</div>'+
     '<div id="mks-view"><div class="note" style="color:var(--ink-soft)">載入中…</div></div>'+
     '</div>'+
-    '<h2 style="margin-top:22px">市場行情比價（送哪個市場）</h2><p class="note">抓 AMIS 各批發市場的上/中/下/均價，判斷上貨、下貨分別送哪裡最划算，並試算這批貨收入。需部署到 Netlify 才能即時抓取。</p>'+
+    '<h2 style="margin-top:22px">市場行情比價（送哪個市場）</h2><p class="note">抓 AMIS 各批發市場的上/中/下/均價，判斷上貨、下貨分別送哪裡最划算，並試算這批貨收入。需部署到 Netlify、並用 Google 帳號登入才能即時抓取。</p>'+
     '<div class="card"><div class="row2"><div><label class="f">作物</label><select class="t" id="mk-crop">'+opts+'</select></div>'+
     '<div><label class="f">查詢天數</label><select class="t" id="mk-days"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30">近 30 天</option><option value="3">近 3 天</option></select></div></div>'+
     '<label class="task" style="border:none;padding:8px 3px"><input type="checkbox" id="mk-fav">只看常送市場（★）</label>'+
@@ -7346,14 +7343,11 @@ function renderTools(){
     const res=v.querySelector("#mk-res");
     res.innerHTML='<div class="info" style="margin-top:12px">查詢中…（'+range+'，AMIS 名稱：'+crop+'）</div>';
     try{
-      const r=await fetch("/.netlify/functions/amis",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({crop:crop,start:fmtD(start),end:fmtD(end)})});
-      if(!r.ok){const tx=await r.text();throw new Error("伺服器回應 "+r.status+"："+tx.slice(0,80));}
-      const d=await r.json();
+      const d=await postFn("amis",{crop:crop,start:fmtD(start),end:fmtD(end)});
       if(!d.markets||!d.markets.length){res.innerHTML='<div class="info" style="margin-top:12px;color:var(--warn)">'+(d.warnings&&d.warnings[0]||"查無資料")+'</div>';return;}
       lastMk={d:d,range:range};renderMarket(d,range);
     }catch(e){
-      res.innerHTML='<div class="info" style="margin-top:12px;color:var(--warn)">抓取失敗：'+e.message+'<br><br>此功能需<b>部署到 Netlify</b>（含 /.netlify/functions/amis 代理）才能即時抓取。本機以 file:// 或純靜態開啟時無法連上。</div>';
+      res.innerHTML='<div class="info" style="margin-top:12px;color:var(--warn)">抓取失敗：'+escH(e.message)+'<br><br>此功能需<b>部署到 Netlify</b>（含 /.netlify/functions/amis 代理），並用 Google 帳號登入（帳號要在 ALLOWED_EMAILS 名單內）才能即時抓取。</div>';
     }
   };
   // 用近一年真實行情校正月價指數
@@ -7363,10 +7357,7 @@ function renderTools(){
     const end=today();const start=addD(end,-364);
     res.innerHTML='<div class="info" style="margin-top:12px">抓取近一年資料校正中…（可能需 10~30 秒）</div>';
     try{
-      const r=await fetch("/.netlify/functions/amis",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({crop:crop,start:fmtD(start),end:fmtD(end),monthly:true})});
-      if(!r.ok){const tx=await r.text();throw new Error("伺服器回應 "+r.status+"："+tx.slice(0,80));}
-      const d=await r.json();
+      const d=await postFn("amis",{crop:crop,start:fmtD(start),end:fmtD(end),monthly:true});
       if(!d.monthly||!d.monthly.some(x=>x>0)){res.innerHTML='<div class="info" style="margin-top:12px;color:var(--warn)">回傳資料不足，無法校正。</div>';return;}
       const vals=d.monthly;const nz=vals.filter(x=>x>0);const avg=nz.reduce((a,b)=>a+b,0)/nz.length;
       const idx=vals.map((x,i)=>x>0?Math.round(x/avg*100)/100:(CROPS[appCrop]?CROPS[appCrop].idx[i]:1));
@@ -7396,7 +7387,7 @@ function renderTools(){
       } else if(isNotDeployed){
         tip='<div class="info" style="margin-top:12px;color:var(--warn)">此功能需部署到 Netlify 才能抓取。本地測試無法使用。</div>';
       } else {
-        tip='<div class="info" style="margin-top:12px;color:var(--warn)">校正失敗：'+msg.slice(0,120)+'<br><small>請稍後再試。</small></div>';
+        tip='<div class="info" style="margin-top:12px;color:var(--warn)">校正失敗：'+escH(msg.slice(0,120))+'<br><small>請稍後再試。</small></div>';
       }
       res.innerHTML=tip;
     }
@@ -8752,7 +8743,7 @@ function plotDetailTabs(){
         bk.onclick=()=>{try{sessionStorage.removeItem("farm-tool");}catch(_){}go("tools");window.scrollTo(0,0);};v.insertBefore(bk,v.firstChild);}}}catch(e){console.error(e);}
     return r;};
 });
-const APP_VERSION="OMO-v4 · 1210";   // 上線新版時改這裡（版本・月日），工具頁最下方會顯示
+const APP_VERSION="OMO-v4 · 1211";   // 上線新版時改這裡（版本・月日），工具頁最下方會顯示
 const t=today();document.getElementById("hd-date").textContent=md(t)+"（"+"日一二三四五六"[t.getDay()]+"）";
 (function(){const hd=document.querySelector("header");const set=()=>document.documentElement.style.setProperty("--hdr-h",(hd?hd.offsetHeight:52)+"px");set();window.addEventListener("resize",set);})();
 renderDash();
