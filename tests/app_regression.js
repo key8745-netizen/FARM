@@ -208,7 +208,7 @@ function seed() {
     const cloud = { get: () => JSON.parse(localStorage.getItem("__cloud") || "null"), set: d => localStorage.setItem("__cloud", JSON.stringify(d)) };
     const down = () => { if (localStorage.getItem("__down")) throw new Error("Failed to get document because the client is offline."); };
     const ref = { get: async () => { down(); const d = cloud.get(); return { exists: !!d, data: () => d }; } };
-    const user = { email: "me@x", displayName: "me", getIdToken: async () => "t" };
+    const user = localStorage.getItem("__signedout") ? null : { email: "me@x", displayName: "me", getIdToken: async () => "t" };
     window.firebase = { apps: [1], initializeApp() {},
       auth() { return { currentUser: user, onAuthStateChanged(cb) { setTimeout(() => cb(user)); return () => {}; }, signOut() {} }; },
       firestore() { return { collection: () => ({ doc: () => ref }), runTransaction: async fn => { down(); await fn({ get: r => r.get(), set: (r, d) => cloud.set(JSON.parse(JSON.stringify(d))) }); } }; } }; });
@@ -224,7 +224,7 @@ function seed() {
       localStorage.setItem("__cloud", JSON.stringify({ plots: cloudPlots, updatedAt: o.cloudEdit ? 2000 : T0 }));
       if (o.localEdit) { plots[0].records.push({ type: "harv", date: "2026-12-09", qty: 33 }); localStorage.setItem("farm-plots-v2", JSON.stringify(plots)); }
       localStorage.setItem("farm-sync", JSON.stringify(Object.assign({ auto: true, config: { projectId: "t" }, code: "c", lastSync: T0, lastHash: h }, o.sync || {})));
-      localStorage.setItem("farm-auth-email", "me@x"); if (o.down) localStorage.setItem("__down", "1"); }, o);
+      localStorage.setItem("farm-auth-email", "me@x"); if (o.down) localStorage.setItem("__down", "1"); if (o.signedOut) localStorage.setItem("__signedout", "1"); }, o);
     await sp.reload(); await sp.waitForTimeout(700);
     return sp.evaluate(() => ({ local: load()[0].records.map(r => r.qty).join(), cloud: JSON.parse(localStorage.getItem("__cloud")).plots[0].records.map(r => r.qty).join(),
       cloudAt: JSON.parse(localStorage.getItem("__cloud")).updatedAt, backup: !!localStorage.getItem("farm-sync-backup"), sync: loadSync(),
@@ -246,6 +246,8 @@ function seed() {
   await sp.evaluate(() => { localStorage.removeItem("__down"); _pullTry = 0; autoSyncTick(); }); await sp.waitForTimeout(500);
   const rt = await sp.evaluate(() => ({ cloud: JSON.parse(localStorage.getItem("__cloud")).plots[0].records.length, err: loadSync().err, warn: !!document.querySelector("#view-dash .sync-warn") }));
   ok(rt.cloud === 1 && !rt.err && !rt.warn, "恢復連線後自動重試：上傳成功、警告消失");
+  sc = await syncCase({ signedOut: true, sync: { okAt: Date.now() - 2 * 86400000 } });
+  ok(sc.warn.includes("登入"), "Google 登入失效（用 PIN 解鎖）超過一天 → 警告同步停擺：" + sc.warn.slice(0, 30));
   sc = await syncCase({ sync: { bytes: 900000 } });
   ok(sc.warn.includes("86%"), "雲端資料超過上限 80% → 提醒先備份、刪舊季別");
   await ctx2.close();

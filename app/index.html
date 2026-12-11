@@ -1448,8 +1448,9 @@ async function fbDb(){const s=loadSync();if(!s.config||!s.code)throw new Error("
 const _hash=str=>{let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(36)+"."+str.length;};
 // 同步成功：記下時間與指紋、清掉錯誤
 function syncDone(at,json){_syncWarnRefresh(()=>{const s=loadSync();s.lastSync=at;s.lastHash=_hash(json||JSON.stringify(snapshot()));s.okAt=Date.now();s.err=null;saveSync(s);});}
-// 同步失敗：記下原因，總覽頁會提醒（還沒登入不算失敗）
-function syncFail(e){if(!e||e.code==="no-auth")return;_syncWarnRefresh(()=>{const s=loadSync();s.err={at:Date.now(),msg:String(e.message||e).slice(0,150)};saveSync(s);});}
+// 同步失敗：記下原因，總覽頁超過一天沒成功才提醒。
+// 登入失效也算（fbAuthUser 會等登入狀態還原，沒使用者＝真的登出；用 PIN 解鎖時同步會默默停擺）
+function syncFail(e){if(!e)return;_syncWarnRefresh(()=>{const s=loadSync();s.err={at:Date.now(),msg:String(e.message||e).slice(0,150)};saveSync(s);});}
 // 同步狀態改變後，總覽頁的警告要跟著出現／消失（App 是先畫總覽、後和雲端對帳）
 function _syncWarnRefresh(fn){const b=syncWarnHtml();fn();if(syncWarnHtml()!==b&&curView()==="dash")renderDash();}
 // 上傳前先確認雲端沒被別台改過（雲端時間 = 本機上次同步時間），否則丟出 conflict，不覆蓋
@@ -8414,7 +8415,7 @@ function renderTools(){
         var gdd=matched.reduce(function(s,w){return s+gddD(w.tmax||0,w.tmin||0,base);},0);
         var avgD=matched.length?gdd/matched.length:6;
         var pct=matched.length>=5&&avgD>0?Math.min(100,Math.round(gdd/(avgD*c.grow)*100)):
-          Math.min(100,Math.round(Math.floor((new Date(today())-new Date(r.date))/DAY)/c.grow*100));
+          Math.min(100,Math.round(_dd(r.date,fmtD(today()))/c.grow*100));
         var fc=gddForecast(r);if(fc&&fc.status==='ok')pct=fc.pct;   // 有自己的校正資料時，用實際需要的積熱算進度
         var col=pct<40?'var(--grow)':pct<75?'var(--harv)':'var(--accent)';
         return'<div style="margin-bottom:10px">'+
