@@ -26,7 +26,8 @@ const { requireOwner } = require('../lib/firebase-auth');
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
 // 可在 Netlify 環境變數 DIAGNOSE_MODEL 切換模型（不設定 = Opus 4.8）：
-//   claude-opus-4-8   最細緻、最慢、最貴（預設）
+//   claude-opus-4-8   最細緻、最慢、最貴（預設；不思考）
+//   claude-opus-5-5   較新、單價較低；一定會思考（effort 設 low），耗時要看 log 的 ms
 //   claude-sonnet-5-5 品質與速度平衡
 //   claude-haiku-5-5  最快最便宜，細微病徵可能判讀不足
 const MODEL = (process.env.DIAGNOSE_MODEL || 'claude-opus-4-8').trim();
@@ -45,6 +46,8 @@ function modelOptions(model) {
       return { body: {}, beta: null };
   }
 }
+// 回覆上限：Opus 5.5 的思考也算在 max_tokens 裡，2000 可能讓 JSON 被截斷；只是上限，沒用到不計費
+const MAX_TOKENS = 16000;
 const MAX_IMAGES = 5;
 const TIMEOUT_MS = 60000;
 
@@ -165,7 +168,7 @@ exports.handler = async (event) => {
       headers,
       body: JSON.stringify(Object.assign({
         model: MODEL,
-        max_tokens: 2000,
+        max_tokens: MAX_TOKENS,
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: content }],
       }, opt.body)),
