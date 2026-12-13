@@ -1667,7 +1667,7 @@ async function fetchWeather(){
   const r=await fetch(url);if(!r.ok)throw new Error(r.status);
   const d=await r.json();_wxCache=d;_wxAt=Date.now();return d;
 }
-// 用 Open-Meteo 補齊近 92 天沒記到的天氣，積熱預估才不必每天手動記錄。
+// 用 Open-Meteo 補齊近 92 天沒記到的天氣，積熱預估才不必每天手動記錄（更早的見 fillOldWeatherGaps）。
 // 補的是戶外模型氣溫（標 src:"auto"），不覆蓋手動紀錄；今天還沒過完不補。
 async function fillWeatherGaps(){
   const url='https://api.open-meteo.com/v1/forecast?latitude='+WX_LAT+'&longitude='+WX_LON+
@@ -1678,6 +1678,33 @@ async function fillWeatherGaps(){
   col("time").forEach((t,i)=>{const hi=_numOrNull(col("temperature_2m_max")[i]),lo=_numOrNull(col("temperature_2m_min")[i]);
     if(!_isDate(t)||t>=now||have.has(t)||hi==null||lo==null)return;
     all.push({date:t,tmax:r1(hi),tmin:r1(lo),rh:null,rain:r1(_numOrNull(col("precipitation_sum")[i])||0),src:"auto"});n++;});
+  if(n)saveWeather(all);
+  // 92 天以前的舊季別另外補；失敗不影響近 92 天的結果（隔天開啟會再試）
+  return n+await fillOldWeatherGaps().catch(()=>0);
+}
+// 定植比 92 天前還早的季別（含過去的季別）：用 Open-Meteo 歷史資料（archive-api）補 92 天以前的缺漏，最多回溯約 3 年。
+// 只補「完全沒有手動紀錄」的期間：舊季別沒有混用警告可看，溫室內外溫度混在一起會悄悄讓積熱校正偏掉。
+// 都補過了就不連網。
+async function fillOldWeatherGaps(){
+  const end=fmtD(addD(today(),-93)),min=fmtD(addD(today(),-1100)),next=d=>fmtD(addD(parseD(d),1));
+  const spans=[];
+  const add=po=>{if(!po||!_isDate(po.date))return;   // 每季要的期間：定植 → 第一次採收（還沒採收 → 到今天）
+    const f=(po.records||[]).filter(h=>h.type==="harv"&&+h.qty>0).map(h=>h.date).sort()[0];
+    const s=po.date<min?min:po.date,e=f&&f<end?f:end;if(s<=e)spans.push([s,e]);};
+  loadArch().forEach(a=>add(a.plot));load().forEach(add);
+  spans.sort((a,b)=>a[0]<b[0]?-1:1);
+  const merged=[];spans.forEach(([s,e])=>{const m=merged[merged.length-1];
+    if(m&&s<=next(m[1])){if(e>m[1])m[1]=e;}else merged.push([s,e]);});
+  const all=loadWeather(),have=new Set(all.map(x=>x.date));
+  const todo=merged.filter(([s,e])=>!all.some(x=>x.date>=s&&x.date<=e&&x.src!=="auto")&&_dd(s,e)+1>all.filter(x=>x.date>=s&&x.date<=e).length);
+  if(!todo.length)return 0;
+  const url='https://archive-api.open-meteo.com/v1/archive?latitude='+WX_LAT+'&longitude='+WX_LON+
+    '&start_date='+todo[0][0]+'&end_date='+todo[todo.length-1][1]+'&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=Asia%2FTaipei';
+  const res=await fetch(url);if(!res.ok)throw new Error(res.status);
+  const d=(await res.json()).daily||{},col=k=>d[k]||[],r1=v=>Math.round(v*10)/10;let n=0;
+  col("time").forEach((t,i)=>{const hi=_numOrNull(col("temperature_2m_max")[i]),lo=_numOrNull(col("temperature_2m_min")[i]);
+    if(!_isDate(t)||have.has(t)||hi==null||lo==null||!todo.some(([s,e])=>t>=s&&t<=e))return;
+    all.push({date:t,tmax:r1(hi),tmin:r1(lo),rh:null,rain:r1(_numOrNull(col("precipitation_sum")[i])||0),src:"auto"});have.add(t);n++;});
   if(n)saveWeather(all);
   return n;
 }
@@ -5430,7 +5457,7 @@ function gddFillFromPlot(btn){btn.disabled=true;btn.textContent="補齊中…";
 function renderGddForecast(r){
   const f=gddForecast(r);
   if(f&&f.status==="coverage")return '<div class="card gdd-fc"><b>🌡️ 積熱預估</b><div style="font-size:.82rem;margin-top:4px">定植以來 '+f.days+' 天只記了 '+f.recDays+' 天的天氣，還不能預估開採日。</div>'+
-    '<button class="btn sec" style="margin-top:8px" onclick="gddFillFromPlot(this)">☁️ 自動補齊缺漏天數</button><div class="note" style="margin:4px 0 0">用 Open-Meteo 戶外氣溫補近 92 天沒記到的日子，不會蓋掉你自己記的。</div></div>';
+    '<button class="btn sec" style="margin-top:8px" onclick="gddFillFromPlot(this)">☁️ 自動補齊缺漏天數</button><div class="note" style="margin:4px 0 0">用 Open-Meteo 戶外氣溫補定植以來沒記到的日子，不會蓋掉你自己記的。</div></div>';
   if(!f||f.status!=="ok"&&f.status!=="cold")return "";
   if(f.status==="cold")return '<div class="card gdd-fc"><b>🌡️ 積熱預估</b><div style="font-size:.84rem;margin-top:4px">最近太冷，作物幾乎沒在累積生長熱量（已累積 '+f.acc+' / 約需 '+f.req+'）。一般天數算法的 '+md(f.fixed)+' 開採可能會延後。</div></div>';
   const d=f.diff;const cmp=d===0?"和一般天數差不多":d>0?"比一般天數（"+md(f.fixed)+"）<b>晚 "+d+" 天</b>":"比一般天數（"+md(f.fixed)+"）<b>早 "+(-d)+" 天</b>";
@@ -6837,7 +6864,7 @@ function renderTools(){
     '<div style="grid-column:span 2"><label class="f">降雨量 (mm)（無降雨填 0）</label><input class="t" type="number" id="wx-rain" placeholder="0" step="0.5"></div>'+
     '</div>'+
     '<button class="btn" id="wx-save">📝 記錄今日氣候</button>'+
-    '<button class="btn sec" id="wx-fill" style="margin-top:8px">☁️ 立即補齊缺漏天數（近 92 天）</button>'+
+    '<button class="btn sec" id="wx-fill" style="margin-top:8px">☁️ 立即補齊缺漏天數</button>'+
     '<p class="note" id="wx-fill-res" style="margin:6px 0 0">沒記到的日子用 Open-Meteo 戶外氣溫補上（標「自動」），不會蓋掉你自己記的。</p>'+
     '<div id="wx-result" style="margin-top:12px"></div>'+
     '</div>'+
@@ -8443,7 +8470,7 @@ function renderTools(){
     };
     v.querySelector('#wx-fill').onclick=function(){
       var b=this,res=v.querySelector('#wx-fill-res');b.disabled=true;res.textContent='補齊中…';
-      fillWeatherGaps().then(function(n){res.textContent=n?'已補上 '+n+' 天的氣溫紀錄。':'近 92 天都有紀錄，不用補。';window._wxRefresh();})
+      fillWeatherGaps().then(function(n){res.textContent=n?'已補上 '+n+' 天的氣溫紀錄。':'沒有缺漏，不用補。';window._wxRefresh();})
         .catch(function(){res.textContent='連不上氣象資料（離線或網路受限），請稍後再試。';})
         .then(function(){b.disabled=false;});
     };
@@ -8743,7 +8770,7 @@ function plotDetailTabs(){
         bk.onclick=()=>{try{sessionStorage.removeItem("farm-tool");}catch(_){}go("tools");window.scrollTo(0,0);};v.insertBefore(bk,v.firstChild);}}}catch(e){console.error(e);}
     return r;};
 });
-const APP_VERSION="OMO-v4 · 1211";   // 上線新版時改這裡（版本・月日），工具頁最下方會顯示
+const APP_VERSION="OMO-v4 · 1213";   // 上線新版時改這裡（版本・月日），工具頁最下方會顯示
 const t=today();document.getElementById("hd-date").textContent=md(t)+"（"+"日一二三四五六"[t.getDay()]+"）";
 (function(){const hd=document.querySelector("header");const set=()=>document.documentElement.style.setProperty("--hdr-h",(hd?hd.offsetHeight:52)+"px");set();window.addEventListener("resize",set);})();
 renderDash();

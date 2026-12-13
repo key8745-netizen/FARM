@@ -198,6 +198,33 @@ function seed() {
   await pg.unroute(/api\.open-meteo\.com/);
   await pg.evaluate(() => localStorage.removeItem("farm-sync"));
 
+  // 7b) 92 天以前的舊季別：用歷史資料（archive-api）補，只補每季需要的期間、跳過有手動紀錄的期間
+  // 種子資料：過去的季別 A區 222 天前定植、162 天前開採；B區 130 天前定植、70 天前開採 → 要補 -222~-162、-130~-93
+  const archReq = [];
+  await pg.route(/open-meteo\.com/, r => { const u = new URL(r.request().url());
+    if (u.hostname === "api.open-meteo.com") return r.fulfill({ json: { daily: { time: [] } } });
+    archReq.push(u.searchParams.get("start_date") + "~" + u.searchParams.get("end_date"));
+    const time = [];
+    for (let d = new Date(u.searchParams.get("start_date") + "T00:00:00Z"); d <= new Date(u.searchParams.get("end_date") + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + 1)) time.push(d.toISOString().slice(0, 10));
+    r.fulfill({ json: { daily: { time, temperature_2m_max: time.map(() => 28), temperature_2m_min: time.map(() => 18), precipitation_sum: time.map(() => 1) } } }); });
+  await reseed();
+  const oldFill = (w) => pg.evaluate(async (w) => { saveWeather(w.map(i => ({ date: fmtD(addD(today(), i)), tmax: 20, tmin: 10, rh: null, rain: 0 })));
+    const n = await fillWeatherGaps(), ds = loadWeather().filter(x => x.src === "auto").map(x => _dd(fmtD(today()), x.date));
+    return { n, min: Math.min(...ds), max: Math.max(...ds), gap: ds.some(i => i > -162 && i < -130) }; }, w);
+  const day = (i) => pg.evaluate(i => fmtD(addD(today(), i)), i);
+  let of = await oldFill([]);
+  ok(of.n === 61 + 38 && of.min === -222 && of.max === -93 && !of.gap && archReq.join() === (await day(-222)) + "~" + (await day(-93)),
+    "只補兩季需要的期間（61＋38 天），中間不需要的日子不補、一次請求：" + JSON.stringify({ of, archReq }));
+  archReq.length = 0;
+  ok((await pg.evaluate(() => fillOldWeatherGaps())) === 0 && !archReq.length, "都補過了 → 不連網");
+  of = await oldFill([-200]);
+  ok(of.n === 38 && of.min === -130 && archReq.join() === (await day(-130)) + "~" + (await day(-93)),
+    "過去季別期間有手動紀錄 → 整段不補（避免溫室內外溫度混用）：" + JSON.stringify({ of, archReq }));
+  await pg.unroute(/open-meteo\.com/);
+  await pg.route(/open-meteo\.com/, r => new URL(r.request().url()).hostname === "api.open-meteo.com" ? r.fulfill({ json: { daily: { time: [] } } }) : r.abort());
+  ok((await pg.evaluate(async () => { saveWeather([]); return fillWeatherGaps(); })) === 0, "歷史資料連不上 → 不影響近 92 天的補齊（不丟錯）");
+  await pg.unroute(/open-meteo\.com/);
+
   // 8) 雲端同步對帳（假 Firebase：雲端資料放在 localStorage "__cloud"，"__down" = 連不上）
   const ctx2 = await b.newContext({ serviceWorkers: "block", timezoneId: "Asia/Taipei" });
   await ctx2.route(/api\.open-meteo\.com|gstatic\.com/, r => r.abort());
